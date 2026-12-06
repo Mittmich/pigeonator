@@ -1,7 +1,9 @@
 name: build
 
 on:
+  # pull requests are built via pull_request; pushes only for master
   push:
+    branches: [master]
   pull_request:
 
 jobs:

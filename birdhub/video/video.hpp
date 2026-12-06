@@ -16,6 +16,7 @@
 #include <atomic>
 #include "events.hpp"
 #include "mm.hpp"
+#include "pixel_format.hpp"
 
 #ifdef __linux__
 #include <linux/videodev2.h>
@@ -23,6 +24,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <poll.h>
 #endif
 
 class CameraCapture {
@@ -37,20 +39,31 @@ public:
 };
 
 #ifdef __linux__
-// V4l2CameraCapture class
+// Capture from a V4L2 device (/dev/videoN): USB (UVC) webcams directly, and
+// Raspberry Pi camera modules through libcamera's V4L2 compatibility layer
+// (run the program under `libcamerify`).
 class V4l2CameraCapture : public CameraCapture {
 public:
-    V4l2CameraCapture(std::string device, int width, int height, uint32_t pixel_format, bool non_blocking = false);
+    // pixel_format: a pixfmt:: code, or pixfmt::AUTO to pick from what the
+    // device offers. fps <= 0 keeps the device's frame rate. The driver may
+    // adjust width/height; frame_size() reports the actual size.
+    V4l2CameraCapture(std::string device, int width, int height,
+                      uint32_t pixel_format = pixfmt::AUTO,
+                      bool non_blocking = false, int fps = 0);
     ~V4l2CameraCapture();
     void startStreaming() override;
     void stopStreaming() override;
     cv::Mat getNextFrame() override;
+    cv::Size frame_size() const { return cv::Size(width_, height_); }
+    uint32_t pixel_format() const { return pixel_format_; }
 
 private:
     std::string device_;
     int width_;
     int height_;
+    int bytes_per_line_ = 0;
     uint32_t pixel_format_;
+    int fps_;
     int fd_;
     bool non_blocking_;
     std::vector<void*> buffers_;
@@ -58,6 +71,7 @@ private:
     bool started = false;
     bool openDevice();
     bool initDevice();
+    std::vector<uint32_t> offered_formats() const;
     void cleanup();
 };
 #endif

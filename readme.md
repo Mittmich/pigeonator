@@ -36,3 +36,24 @@ ctest --test-dir build --output-on-failure   # unit tests (run from the repo roo
 
 `<device>` is a camera index (`0`), a V4L2 device (`/dev/video0`, Linux only) or a stream URL.
 Run `./build/pgn --help` for all commands and options.
+
+### Cameras on Linux
+
+V4L2 devices accept `--width`, `--height` and `--pixel_format`
+(`auto`, `mjpeg`, `yuyv`, `nv12`, `yuv420`, `rgb24`, `bgr24`). With `auto` the
+best format the device offers is used; the format and size the driver actually
+chose are logged as `camera_configured`. List what a device offers with
+`v4l2-ctl -d /dev/video0 --list-formats-ext`.
+
+- **USB webcam (UVC):** works directly, usually as MJPEG.
+  `./build/pgn deter /dev/video0 out --width 1280 --height 720`
+- **Raspberry Pi camera module (Bookworm):** the camera is driven by libcamera;
+  its own `/dev/video*` nodes only carry raw sensor data. Run `pgn` under
+  libcamera's V4L2 compatibility layer, which presents the processed camera as
+  a normal V4L2 device:
+  ```sh
+  sudo apt install libcamera-v4l2
+  libcamerify ./build/pgn deter /dev/video0 out --width 1280 --height 720 --fps 10
+  ```
+  Under `libcamerify` the camera usually appears as `/dev/video0`. If `auto`
+  fails, try `--pixel_format bgr24` or `--pixel_format yuv420`.

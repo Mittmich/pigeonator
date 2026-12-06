@@ -23,12 +23,24 @@ static std::vector<std::string> parse_classes(const std::string& s) {
     return result;
 }
 
-// Build a CameraCapture from a device string (index or path)
-static std::unique_ptr<CameraCapture> make_camera(const std::string& device) {
+struct CameraOptions {
+    int width = 640;
+    int height = 480;
+    std::string pixel_format = "auto";
+};
+
+// Build a CameraCapture from a device string: a V4L2 device path (Linux), a
+// camera index or a stream URL.
+static std::unique_ptr<CameraCapture> make_camera(const std::string& device, const CameraOptions& options, int fps) {
 #ifdef __linux__
     if (device.rfind("/dev/", 0) == 0) {
-        return std::make_unique<V4l2CameraCapture>(device, 640, 480, V4L2_PIX_FMT_MJPEG);
+        // validated by the CLI option check
+        uint32_t format = pixfmt::from_name(options.pixel_format).value();
+        return std::make_unique<V4l2CameraCapture>(device, options.width, options.height, format, false, fps);
     }
+#else
+    (void)options;
+    (void)fps;
 #endif
     try {
         int idx = std::stoi(device);
@@ -49,9 +61,21 @@ int main(int argc, char** argv) {
 
     CLI::App app{"Pigeonator - bird detection and deterrence system"};
     app.require_subcommand(1);
+    // let global options (camera, buffer) follow the subcommand, as in the readme
+    app.fallthrough();
     int image_store_frames = kDefaultImageStoreFrames;
     app.add_option("--buffer_frames", image_store_frames,
                    "Number of frames kept in memory")->default_val(kDefaultImageStoreFrames);
+    CameraOptions camera_options;
+    app.add_option("--width", camera_options.width, "Requested frame width (V4L2 devices)")->default_val(640);
+    app.add_option("--height", camera_options.height, "Requested frame height (V4L2 devices)")->default_val(480);
+    app.add_option("--pixel_format", camera_options.pixel_format,
+                   "V4L2 pixel format: auto, mjpeg, yuyv, nv12, yuv420, rgb24, bgr24. "
+                   "For a Raspberry Pi camera module run under `libcamerify`.")
+        ->default_val("auto")
+        ->check([](const std::string& value) {
+            return pixfmt::from_name(value).has_value() ? std::string() : "unknown pixel format: " + value;
+        });
 
     // ─── record ────────────────────────────────────────────────────────────
     auto* rec = app.add_subcommand("record", "Recording commands");
@@ -121,7 +145,7 @@ int main(int argc, char** argv) {
 
     // ─── handle: record continuous ─────────────────────────────────────────
     if (*cont_cmd) {
-        auto camera = make_camera(cont_device);
+        auto camera = make_camera(cont_device, camera_options, cont_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
         auto recorder = std::make_shared<ContinuousRecorder>(
@@ -136,7 +160,7 @@ int main(int argc, char** argv) {
 
     // ─── handle: record motion ─────────────────────────────────────────────
     if (*mot_cmd) {
-        auto camera = make_camera(mot_device);
+        auto camera = make_camera(mot_device, camera_options, mot_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
         auto motion_detector = std::make_shared<MotionDetector>(
@@ -155,7 +179,7 @@ int main(int argc, char** argv) {
 
     // ─── handle: record birds ──────────────────────────────────────────────
     if (*birds_cmd) {
-        auto camera = make_camera(birds_device);
+        auto camera = make_camera(birds_device, camera_options, birds_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
         auto motion_detector = std::make_shared<MotionDetector>(
@@ -184,7 +208,7 @@ int main(int argc, char** argv) {
     // ─── handle: deter ─────────────────────────────────────────────────────
     if (*deter_cmd) {
         auto target_classes = parse_classes(deter_target_classes);
-        auto camera = make_camera(deter_device);
+        auto camera = make_camera(deter_device, camera_options, deter_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
 
