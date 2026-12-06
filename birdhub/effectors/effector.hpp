@@ -34,6 +34,8 @@ protected:
     std::vector<std::string> target_classes;
     std::chrono::seconds cooldown;
     std::optional<Timestamp> last_activation;
+    // Frame time of the detection that caused the current trigger() call.
+    std::optional<Timestamp> triggering_detection_time;
     std::shared_ptr<EventQueue> event_queue;
 
 private:

@@ -90,9 +90,12 @@ int main(int argc, char** argv) {
     std::string deter_target_classes = "Pigeon,Crow";
     int deter_fps = 10, deter_slack = 100, deter_min_detections = 5;
     int deter_motion_th_area = 2000;
+    int deter_sound_volume = 90;
+    std::string deter_alsa_card = "2";
     std::string deter_model, deter_effector, deter_sound_path;
     bool deter_record = true;
     std::string deter_bh_server, deter_bh_user, deter_bh_password;
+    bool deter_bh_verify_ssl = false;
 
     auto* deter_cmd = app.add_subcommand("deter", "Full deterrence pipeline");
     deter_cmd->add_option("device", deter_device, "Camera device index or path")->required();
@@ -103,12 +106,16 @@ int main(int argc, char** argv) {
     deter_cmd->add_option("--model", deter_model, "Path to ONNX model")->default_val("weights/bh_v3.onnx");
     deter_cmd->add_option("--effector", deter_effector, "Effector type: mock or sound")->default_val("mock");
     deter_cmd->add_option("--sound_path", deter_sound_path, "Sound file for SoundEffector")->default_val("sounds/crow_1.mp3");
+    deter_cmd->add_option("--sound_volume", deter_sound_volume, "Speaker volume in percent (ALSA Master)")->default_val(90);
+    deter_cmd->add_option("--alsa_card", deter_alsa_card, "ALSA card whose mixer is set")->default_val("2");
     deter_cmd->add_flag("--no-record{false}", deter_record, "Disable recording");
     deter_cmd->add_option("--minimum_detections", deter_min_detections, "Min detections for consensus")->default_val(5);
     deter_cmd->add_option("--motion_th_area", deter_motion_th_area, "Motion threshold area in pixels")->default_val(2000);
     deter_cmd->add_option("--bh_server",   deter_bh_server,   "Remote birdhub server URL (e.g. http://host:8000)");
     deter_cmd->add_option("--bh_user",     deter_bh_user,     "HTTP Basic Auth username");
-    deter_cmd->add_option("--bh_password", deter_bh_password, "HTTP Basic Auth password");
+    deter_cmd->add_option("--bh_password", deter_bh_password, "HTTP Basic Auth password (or env PGN_BH_PASSWORD)")
+        ->envname("PGN_BH_PASSWORD");
+    deter_cmd->add_option("--bh_verify_ssl", deter_bh_verify_ssl, "Verify the server's TLS certificate")->default_val(false);
 
     CLI11_PARSE(app, argc, argv);
 
@@ -200,7 +207,12 @@ int main(int argc, char** argv) {
 
         std::shared_ptr<Effector> effector;
         if (deter_effector == "sound") {
-            effector = std::make_shared<SoundEffector>(target_classes, deter_sound_path);
+            SoundEffectorConfig sound_config;
+            sound_config.sound_file = deter_sound_path;
+            sound_config.volume = deter_sound_volume;
+            sound_config.alsa_card = deter_alsa_card;
+            sound_config.set_hardware_volume = true;
+            effector = std::make_shared<SoundEffector>(target_classes, sound_config);
         } else {
             effector = std::make_shared<MockEffector>(target_classes);
         }
@@ -211,7 +223,7 @@ int main(int argc, char** argv) {
 
         if (!deter_bh_server.empty()) {
             auto dispatcher = std::make_shared<EventDispatcher>(
-                deter_bh_server, deter_bh_user, deter_bh_password
+                deter_bh_server, deter_bh_user, deter_bh_password, deter_bh_verify_ssl
             );
             manager.add_subscriber(dispatcher);
         }

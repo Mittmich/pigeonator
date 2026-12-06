@@ -7,7 +7,7 @@
 #include <fstream>
 #include <sstream>
 #include <vector>
-#include <unordered_map>
+#include <map>
 
 
 Recorder::Recorder(
@@ -286,211 +286,165 @@ void EventRecorder::_write_effectorevent_to_filebuffer(std::shared_ptr<Event> ef
     }
 }
 
-void EventRecorder::_create_outputs_from_filebuffers() {
-    // Close all file buffers
-    if (videobuffer_writer.isOpened()) {
-        videobuffer_writer.release();
-    }
-    if (video_timestamp_buffer_file.is_open()) {
-        video_timestamp_buffer_file.close();
-    }
-    if (detection_buffer_file.is_open()) {
-        detection_buffer_file.close();
-    }
-    if (effector_buffer_file.is_open()) {
-        effector_buffer_file.close();
-    }
-    // If no frames were written (empty file), skip output creation gracefully
-    if (!std::filesystem::exists(video_buffer_full_path) ||
-        std::filesystem::file_size(video_buffer_full_path) == 0) {
-        std::cerr << "No frames in video buffer; skipping output creation." << std::endl;
-        return;
-    }
+namespace {
+struct BufferedDetection {
+    cv::Rect box;
+    std::string label;
+    std::string track_uuid; // empty if the detector does not track
+};
 
-    // Load video buffer into memory -> this is an mp4 file
-    auto video_reader = cv::VideoCapture(video_buffer_full_path.string());
-    if (!video_reader.isOpened()) {
-        std::cerr << "Warning: could not open video buffer at '" << video_buffer_full_path << "'; skipping output creation." << std::endl;
-        return;
-    }
-    // Load video frames into memory
-    std::vector<cv::Mat> frames;
-    cv::Mat frame;
-    while (video_reader.read(frame)) {
-        // clone to avoid all entries referencing the same underlying buffer
-        frames.push_back(frame.clone());
-    }
-    video_reader.release();
-    // load frame timestamp from text file
-    std::ifstream video_timestamp_buffer_in(video_timestamp_buffer_full_path.string());
-    if (!video_timestamp_buffer_in.is_open()) {
-        std::cerr << "Warning: could not open video timestamp buffer file at '" << video_timestamp_buffer_full_path << "'. Skipping output creation." << std::endl;
-        return;
-    }
+Timestamp timestamp_from_ms(long long ms) {
+    return Timestamp(std::chrono::milliseconds(ms));
+}
+
+// Detection buffer lines: timestamp_ms,x,y,w,h,label[,track_uuid]
+std::multimap<Timestamp, BufferedDetection> read_detection_buffer(const std::filesystem::path& path) {
+    std::multimap<Timestamp, BufferedDetection> detections;
+    std::ifstream in(path);
     std::string line;
-    std::vector<Timestamp> frame_timestamps;
-    while (std::getline(video_timestamp_buffer_in, line)) {
-        // Parse the timestamp and associate it with the corresponding frame
-        auto timestamp = std::stoll(line);
-        // cast timestamp to Timestamp type
-        Timestamp frame_timestamp = std::chrono::time_point<std::chrono::system_clock, std::chrono::milliseconds>(std::chrono::milliseconds(timestamp));
-        frame_timestamps.push_back(frame_timestamp);
-    }
-    // load detections from text file
-    std::vector<Timestamp> detection_timestamps;
-    std::vector<std::vector<int>> detection_bounding_boxes;
-    std::vector<std::string> detection_labels;
-    std::vector<std::string> detection_track_uuids; // optional parallel vector (empty string if none)
-    std::ifstream detection_buffer_in(detection_buffer_full_path.string());
-    if (!detection_buffer_in.is_open()) {
-        std::cerr << "Warning: could not open detection buffer file at '" << detection_buffer_full_path << "'. Proceeding without detections." << std::endl;
-    }
-    while (detection_buffer_in.is_open() && std::getline(detection_buffer_in, line)) {
-        // Parse the detection information: the structure is timestamp, bbox1, bbox2, bbox3, bbox4, label
+    while (std::getline(in, line)) {
         std::istringstream iss(line);
         std::string token;
         std::vector<std::string> tokens;
         while (std::getline(iss, token, ',')) {
             tokens.push_back(token);
         }
-        if (tokens.size() == 6 || tokens.size() == 7) {
-            // Extract the detection information
-            Timestamp detection_timestamp = std::chrono::time_point<std::chrono::system_clock, std::chrono::milliseconds>(std::chrono::milliseconds(std::stoll(tokens[0])));
-            std::vector<int> detection_bounding_box = {
-                std::stoi(tokens[1]), // x
-                std::stoi(tokens[2]), // y
-                std::stoi(tokens[3]), // width
-                std::stoi(tokens[4])  // height
-            };
-            std::string detection_label = tokens[5];
-            std::string track_uuid = (tokens.size() == 7) ? tokens[6] : std::string("");
-            // Store the detection information
-            detection_timestamps.push_back(detection_timestamp);
-            detection_bounding_boxes.push_back(detection_bounding_box);
-            detection_labels.push_back(detection_label);
-            detection_track_uuids.push_back(track_uuid);
-        } else {
-            std::cerr << "Invalid detection line (expected 6 or 7 tokens): " << line << std::endl;
+        if (tokens.size() != 6 && tokens.size() != 7) {
+            log_event("WARNING", "invalid_detection_line", line);
             continue;
         }
+        BufferedDetection detection{
+            cv::Rect(std::stoi(tokens[1]), std::stoi(tokens[2]), std::stoi(tokens[3]), std::stoi(tokens[4])),
+            tokens[5],
+            tokens.size() == 7 ? tokens[6] : std::string()};
+        detections.emplace(timestamp_from_ms(std::stoll(tokens[0])), detection);
     }
-    // close the files
-    video_timestamp_buffer_in.close();
-    detection_buffer_in.close();
+    return detections;
+}
 
-    // load effector activations from buffer file: format is "timestamp_ms,type"
-    std::vector<Timestamp>   activation_timestamps;
-    std::vector<std::string> activation_types;
-    std::ifstream effector_buffer_in(effector_event_full_path.string());
-    while (effector_buffer_in.is_open() && std::getline(effector_buffer_in, line)) {
+// Effector buffer lines: timestamp_ms,type
+std::vector<std::pair<Timestamp, std::string>> read_effector_buffer(const std::filesystem::path& path) {
+    std::vector<std::pair<Timestamp, std::string>> activations;
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
         std::istringstream iss(line);
         std::string tok_ts, tok_type;
         if (std::getline(iss, tok_ts, ',') && std::getline(iss, tok_type)) {
-            Timestamp act_ts = std::chrono::time_point<std::chrono::system_clock, std::chrono::milliseconds>(
-                std::chrono::milliseconds(std::stoll(tok_ts)));
-            activation_timestamps.push_back(act_ts);
-            activation_types.push_back(tok_type);
+            activations.emplace_back(timestamp_from_ms(std::stoll(tok_ts)), tok_type);
         }
     }
+    return activations;
+}
 
-    // create new writer
+// Stable colour per track so one bird keeps its colour through the video.
+cv::Scalar color_for_uuid(const std::string& uuid) {
+    if (uuid.empty()) {
+        return cv::Scalar(0, 255, 0); // default green
+    }
+    size_t h = std::hash<std::string>{}(uuid);
+    int hue = static_cast<int>(h % 180);
+    int sat = 200 + static_cast<int>(h % 55);
+    int val = 200 + static_cast<int>((h / 180) % 55);
+    cv::Mat hsv(1, 1, CV_8UC3, cv::Scalar(hue, sat, val));
+    cv::Mat bgr;
+    cv::cvtColor(hsv, bgr, cv::COLOR_HSV2BGR);
+    cv::Vec3b pixel = bgr.at<cv::Vec3b>(0, 0);
+    return cv::Scalar(pixel[0], pixel[1], pixel[2]);
+}
+
+void draw_activation(cv::Mat& frame, const std::string& text) {
+    const int font = cv::FONT_HERSHEY_DUPLEX;
+    const double scale = 7.0;
+    const int thickness = 2;
+    int baseline = 0;
+    cv::Size text_size = cv::getTextSize(text, font, scale, thickness, &baseline);
+    cv::Point origin((frame.cols - text_size.width) / 2, (frame.rows + text_size.height) / 2);
+    cv::putText(frame, text, origin, font, scale, cv::Scalar(0, 0, 255), thickness);
+}
+}
+
+void EventRecorder::_create_outputs_from_filebuffers() {
+    // Close all file buffers
+    if (videobuffer_writer.isOpened()) {
+        videobuffer_writer.release();
+    }
+    for (std::ofstream* file : {&video_timestamp_buffer_file, &detection_buffer_file, &effector_buffer_file}) {
+        if (file->is_open()) {
+            file->close();
+        }
+    }
+    // Frames and timestamps are written together, so an empty timestamp
+    // buffer means no frame was recorded (the .avi still has a header).
+    if (!std::filesystem::exists(video_buffer_full_path) ||
+        !std::filesystem::exists(video_timestamp_buffer_full_path) ||
+        std::filesystem::file_size(video_timestamp_buffer_full_path) == 0) {
+        log_event("WARNING", "recording_empty", "no frames recorded; skipping output");
+        _remove_filebuffers();
+        return;
+    }
+    cv::VideoCapture video_reader(video_buffer_full_path.string());
+    if (!video_reader.isOpened()) {
+        log_event("WARNING", "recording_unreadable", video_buffer_full_path.string());
+        return;
+    }
+    std::ifstream timestamps_in(video_timestamp_buffer_full_path);
+    if (!timestamps_in.is_open()) {
+        log_event("WARNING", "recording_no_timestamps", video_timestamp_buffer_full_path.string());
+        return;
+    }
+    const auto detections = read_detection_buffer(detection_buffer_full_path);
+    const auto activations = read_effector_buffer(effector_event_full_path);
+
     cv::VideoWriter detection_writer;
-    std::string detection_output_filename = "detections_" + file_stamp() + ".mp4";
-    detection_output_path = std::filesystem::path(output_directory) / detection_output_filename;
+    detection_output_path = std::filesystem::path(output_directory) / ("detections_" + file_stamp() + ".mp4");
     detection_writer.open(detection_output_path.string(),
                           cv::VideoWriter::fourcc('m', 'p', '4', 'v'), this->fps, this->frame_size, true);
     if (!detection_writer.isOpened()) {
         throw std::runtime_error("Could not open detection video writer.");
     }
-    // iterate over all frames and add all detection bounding boxes and labels to it
-    const size_t n = std::min(frames.size(), frame_timestamps.size());
-    if (frames.size() != frame_timestamps.size()) {
-        std::cerr << "Warning: frames count (" << frames.size() << ") and timestamps count (" << frame_timestamps.size() << ") differ; using min = " << n << std::endl;
-    }
-    // Prepare color map based on track UUIDs
-    std::unordered_map<std::string, cv::Scalar> uuid_color_map;
-    auto color_for_uuid = [&uuid_color_map](const std::string& uuid) -> cv::Scalar {
-        if (uuid.empty()) {
-            return cv::Scalar(0, 255, 0); // default green
-        }
-        auto it = uuid_color_map.find(uuid);
-        if (it != uuid_color_map.end()) {
-            return it->second;
-        }
-        // Hash uuid to hue 0-179
-        size_t h = std::hash<std::string>{}(uuid);
-        int hue = static_cast<int>(h % 180);
-        int sat = 200 + (h % 55); // 200-254
-        int val = 200 + ((h / 180) % 55);
-        cv::Mat hsv(1,1,CV_8UC3, cv::Scalar(hue, sat, val));
-        cv::Mat bgr;
-        cv::cvtColor(hsv, bgr, cv::COLOR_HSV2BGR);
-        cv::Vec3b bgr_pix = bgr.at<cv::Vec3b>(0,0);
-        cv::Scalar color(bgr_pix[0], bgr_pix[1], bgr_pix[2]);
-        uuid_color_map[uuid] = color;
-        return color;
-    };
 
-    for (size_t i = 0; i < n; ++i) {
-        // Get the current frame timestamp
-        Timestamp frame_timestamp = frame_timestamps[i];
-        // get the current frame
-        cv::Mat current_frame = frames[i].clone();
-        // Find all detections for the current frame
-        for (size_t j = 0; j < detection_timestamps.size(); ++j) {
-            if (detection_timestamps[j] == frame_timestamp) {
-                // If the timestamps match, draw the detection bounding box and label
-                const auto& bbox = detection_bounding_boxes[j];
-                const auto& label = detection_labels[j];
-                std::string uuid = (j < detection_track_uuids.size()) ? detection_track_uuids[j] : std::string("");
-                // bbox = [x, y, width, height]
-                const int x = bbox[0];
-                const int y = bbox[1];
-                const int w = bbox[2];
-                const int h = bbox[3];
-                cv::Scalar color = color_for_uuid(uuid);
-                std::string display_label = label;
-                if (!uuid.empty()) {
-                    // append short uuid (first 8 chars) for disambiguation
-                    display_label += " [" + uuid.substr(0,8) + "]";
-                }
-                cv::rectangle(current_frame, cv::Rect(x, y, w, h), color, 2);
-                cv::putText(current_frame, display_label, cv::Point(x, std::max(0, y - 5)), cv::FONT_HERSHEY_SIMPLEX, 0.7, color, 2);
+    // Stream frame by frame: memory use does not grow with recording length.
+    cv::Mat frame;
+    std::string timestamp_line;
+    size_t frames_written = 0;
+    while (video_reader.read(frame) && std::getline(timestamps_in, timestamp_line)) {
+        const Timestamp frame_timestamp = timestamp_from_ms(std::stoll(timestamp_line));
+        auto [first, last] = detections.equal_range(frame_timestamp);
+        for (auto it = first; it != last; ++it) {
+            const BufferedDetection& detection = it->second;
+            const cv::Scalar color = color_for_uuid(detection.track_uuid);
+            std::string label = detection.label;
+            if (!detection.track_uuid.empty()) {
+                label += " [" + detection.track_uuid.substr(0, 8) + "]";
             }
+            cv::rectangle(frame, detection.box, color, 2);
+            cv::putText(frame, label, cv::Point(detection.box.x, std::max(0, detection.box.y - 5)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.7, color, 2);
         }
-        // Write the frame with detections to the video writer
-        // Overlay activation text for any effector triggered within 2 seconds before this frame
-        for (size_t k = 0; k < activation_timestamps.size(); ++k) {
-            auto diff = frame_timestamp - activation_timestamps[k];
-            if (diff >= std::chrono::milliseconds(0) &&
-                diff < std::chrono::milliseconds(2000)) {
-                const std::string& act_text = activation_types[k];
-                int font     = cv::FONT_HERSHEY_DUPLEX;
-                double scale = 7.0;
-                int thick    = 2;
-                int baseline = 0;
-                cv::Size text_size = cv::getTextSize(act_text, font, scale, thick, &baseline);
-                int text_x = (current_frame.cols - text_size.width) / 2;
-                int text_y = (current_frame.rows + text_size.height) / 2;
-                cv::putText(current_frame, act_text,
-                            cv::Point(text_x, text_y),
-                            font, scale, cv::Scalar(0, 0, 255), thick);
+        // Show an effector activation for 2 seconds after it fired.
+        for (const auto& [activation_time, type] : activations) {
+            auto since = frame_timestamp - activation_time;
+            if (since >= std::chrono::milliseconds(0) && since < std::chrono::milliseconds(2000)) {
+                draw_activation(frame, type);
                 break; // only one overlay at a time
             }
         }
-        detection_writer.write(current_frame);
+        detection_writer.write(frame);
+        frames_written++;
     }
-    // close the video writer
+    video_reader.release();
     detection_writer.release();
+    log_event("INFO", "recording_written",
+              detection_output_path.string() + " frames=" + std::to_string(frames_written));
     // The annotated video is the result; the intermediate buffers are not needed.
     _remove_filebuffers();
 
     // Emit RECORDING_STOPPED event so subscribers (e.g. EventDispatcher) can upload the file
     if (event_queue && std::filesystem::exists(detection_output_path)) {
-        Timestamp recording_end = now();
         event_queue->push(std::make_shared<RecordingStoppedEvent>(
             recording_start_system,
-            recording_end,
+            now(),
             detection_output_path.string()
         ));
     }
@@ -522,9 +476,13 @@ void EventRecorder::_create_filebuffers() {
         this->frame_size = cv::Size(1280, 720);
     }
     // create image buffer -> this will be a mp4 video
-    std::string video_buffer_filename = "recording_" + stamp + ".mp4";
+    // Intermediate buffer: near-lossless MJPEG (OpenCV's built-in encoder,
+    // cheap on a Pi), so the final mp4 is the only lossy encode.
+    std::string video_buffer_filename = "recording_" + stamp + ".avi";
     video_buffer_full_path = std::filesystem::path(output_directory) / video_buffer_filename;
-    videobuffer_writer.open(video_buffer_full_path.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), this->fps, this->frame_size, true);
+    videobuffer_writer.open(video_buffer_full_path.string(), cv::CAP_OPENCV_MJPEG,
+                            cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), this->fps, this->frame_size,
+                            {cv::VIDEOWRITER_PROP_QUALITY, 95});
     if (!videobuffer_writer.isOpened()) {
         throw std::runtime_error("Could not open video writer.");
     }

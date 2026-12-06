@@ -59,7 +59,8 @@ private:
 
 // Helper functions for MockSubscriber testing
 size_t get_event_count_by_type(const MockSubscriber& subscriber, EventType type) {
-    return std::count_if(subscriber.received_events.begin(), subscriber.received_events.end(),
+    const auto events = subscriber.received_events(); // one copy for begin and end
+    return std::count_if(events.begin(), events.end(),
                        [type](const std::shared_ptr<Event>& event) {
                            return event->type == type;
                        });
@@ -67,7 +68,7 @@ size_t get_event_count_by_type(const MockSubscriber& subscriber, EventType type)
 
 std::vector<std::string> get_all_detection_labels(const MockSubscriber& subscriber) {
     std::vector<std::string> all_labels;
-    for (const auto& event : subscriber.received_events) {
+    for (const auto& event : subscriber.received_events()) {
         if (event->type == EventType::DETECTION) {
             // Cast to DetectionEvent - we know it's safe because we checked the type
             auto detection_event = std::static_pointer_cast<DetectionEvent>(event);
@@ -85,12 +86,12 @@ std::vector<std::string> get_all_detection_labels(const MockSubscriber& subscrib
 }
 
 bool verify_event_sequence(const MockSubscriber& subscriber, const std::vector<EventType>& expected_sequence) {
-    if (subscriber.received_events.size() < expected_sequence.size()) {
+    if (subscriber.received_events().size() < expected_sequence.size()) {
         return false;
     }
     
     for (size_t i = 0; i < expected_sequence.size(); ++i) {
-        if (subscriber.received_events[i]->type != expected_sequence[i]) {
+        if (subscriber.received_events()[i]->type != expected_sequence[i]) {
             return false;
         }
     }
@@ -99,7 +100,7 @@ bool verify_event_sequence(const MockSubscriber& subscriber, const std::vector<E
 
 void print_event_summary(const MockSubscriber& subscriber) {
     std::cout << "=== Event Summary ===" << std::endl;
-    std::cout << "Total events: " << subscriber.received_events.size() << std::endl;
+    std::cout << "Total events: " << subscriber.received_events().size() << std::endl;
     std::cout << "Frame events: " << get_event_count_by_type(subscriber, EventType::NEW_FRAME) << std::endl;
     std::cout << "Detection events: " << get_event_count_by_type(subscriber, EventType::DETECTION) << std::endl;
     std::cout << "Effector events: " << get_event_count_by_type(subscriber, EventType::EFFECTOR_ACTION) << std::endl;
@@ -215,7 +216,7 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             // Verify results
             print_event_summary(*mock_subscriber);
-            CHECK(mock_subscriber->received_events.size() > 0);
+            CHECK(mock_subscriber->received_events().size() > 0);
             // Check that bird detections were emitted
             CHECK(get_event_count_by_type(*mock_subscriber, EventType::DETECTION) > 0);
             // Check that there was a motion detected
@@ -283,7 +284,7 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             // Verify results
             print_event_summary(*mock_subscriber);
-            CHECK(mock_subscriber->received_events.size() > 0);
+            CHECK(mock_subscriber->received_events().size() > 0);
             // Check that bird detections were emitted
             CHECK(get_event_count_by_type(*mock_subscriber, EventType::DETECTION) > 0);
             // Check that there was a pigeon detected
@@ -359,7 +360,7 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             // Verify results
             print_event_summary(*mock_subscriber);
-            CHECK(mock_subscriber->received_events.size() > 0);
+            CHECK(mock_subscriber->received_events().size() > 0);
             // Check that bird detections were emitted
             CHECK(get_event_count_by_type(*mock_subscriber, EventType::DETECTION) > 0);
             // Check that there was a pigeon detected
@@ -447,7 +448,7 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             // Verify results
             print_event_summary(*mock_subscriber);
-            CHECK(mock_subscriber->received_events.size() > 0);
+            CHECK(mock_subscriber->received_events().size() > 0);
             // Check that bird detections were emitted
             CHECK(get_event_count_by_type(*mock_subscriber, EventType::DETECTION) > 0);
             // Check that there was a pigeon detected
@@ -507,7 +508,7 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
 
             // Verify at least one effector action has the expected action string
             bool found_activation = false;
-            for (const auto& event : mock_subscriber->received_events) {
+            for (const auto& event : mock_subscriber->received_events()) {
                 if (event->type == EventType::EFFECTOR_ACTION) {
                     auto ea = std::static_pointer_cast<EffectorActionEvent>(event);
                     if (ea->get_action() == "effect_activated") {

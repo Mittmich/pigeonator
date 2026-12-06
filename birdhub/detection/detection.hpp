@@ -131,10 +131,8 @@ struct Track {
     int total_detections_in_track;
     std::vector<cv::Point2f> trajectory;
     Timestamp last_detection_time;
-    // Keep the contributing detections for this track so we can emit one per frame upon consensus
+    // Single-box detections of this track not yet emitted as consensus
     std::vector<Detection> detections_in_track;
-    // Number of detections already emitted as consensus events (incremental emission support)
-    size_t emitted_detections_count = 0;
     
     Track(int id, const cv::Rect& bbox, Timestamp timestamp);
     std::string get_most_likely_class() const;
@@ -156,8 +154,9 @@ public:
     std::vector<Track> get_all_active_tracks() const;
     void remove_track(int track_id);
     void prune_tracks();
-    // Mark that a track has emitted detections up to new_total_emitted (exclusive index into detections_in_track)
-    void mark_detections_emitted(int track_id, size_t new_total_emitted);
+    // For each consensus track: a copy of the track and the detections it
+    // has not emitted yet (which the live track then forgets).
+    std::vector<std::pair<Track, std::vector<Detection>>> take_unemitted_consensus_detections(int minimum_detections);
     
 private:
     std::vector<Track> active_tracks;
@@ -170,7 +169,6 @@ private:
     float calculate_distance(const cv::Point2f& p1, const cv::Point2f& p2) const;
     void associate_detections_to_tracks(const std::vector<Detection>& detections, Timestamp current_time);
     void create_new_tracks(const std::vector<Detection>& unassociated_detections, Timestamp current_time);
-    bool should_drop_track_for_path_length(Track& track, const cv::Point2f& new_center);
     void increment_frames_without_detection();
 };
 
@@ -193,17 +191,12 @@ private:
     std::shared_ptr<Detector> base_detector;
     int minimum_number_detections;
     std::unique_ptr<ObjectTracker> tracker;
-    
-    // Track-based detection storage
-    std::map<int, std::vector<Detection>> detections_by_track;
-    
-    void process_consensus_tracks(const std::vector<Track>& consensus_tracks, Timestamp timestamp);
+
     std::vector<Detection> rewrite_track_detections_to_consensus(
         const std::vector<Detection>& track_detections, 
         const Track& consensus_track,
         Timestamp timestamp
     );
-    void cleanup_completed_tracks(const std::vector<Track>& consensus_tracks);
     std::optional<std::map<std::string, std::string>> create_consensus_metadata(const Track& track) const;
 };
 

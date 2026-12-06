@@ -101,10 +101,7 @@ protected:
     void _write_effectorevent_to_filebuffer(std::shared_ptr<Event> effector_event);
     void _create_filebuffers();
     void _create_outputs_from_filebuffers();
-    void _write_detections();
     void _clear_buffers();
-    FrameEvent create_detection_frame(std::shared_ptr<DetectionEvent> detection_event, Timestamp frame_timestamp);
-    void _add_activation_overlay(FrameEvent detection_frame, std::shared_ptr<Event> activation, const std::vector<Timestamp>& write_timestamps);
     // Additional parameters for event recording
     void _finish_recording();
     void _remove_filebuffers();
@@ -118,7 +115,6 @@ protected:
     std::filesystem::path video_timestamp_buffer_full_path;
     std::filesystem::path detection_buffer_full_path;
     std::filesystem::path effector_event_full_path;
-    cv::VideoWriter detection_writer;
     std::ofstream detection_buffer_file;
     std::ofstream video_timestamp_buffer_file;
     std::ofstream effector_buffer_file;

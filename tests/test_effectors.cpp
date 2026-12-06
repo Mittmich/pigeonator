@@ -104,3 +104,15 @@ TEST_CASE("SoundEffector: triggers on matching class (non-blocking)") {
     CHECK(!q->empty());
     CHECK(q->front()->type == EventType::EFFECTOR_ACTION);
 }
+
+TEST_CASE("SoundEffector: plays the file without a shell") {
+    // A name a shell would interpret must reach the player as one argument.
+    const std::string file = "/tmp/a sound; rm -rf x.mp3";
+    SoundEffector effector({"Pigeon"}, file);
+    auto command = effector.player_command();
+    REQUIRE(!command.empty());
+    CHECK(command.back() == file);
+#ifndef __APPLE__
+    CHECK(command.front() == "ffplay");
+#endif
+}

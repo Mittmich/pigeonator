@@ -34,6 +34,7 @@ void ConstantMockCameraCapture::stopStreaming() {};
 MockStream::MockStream(std::shared_ptr<ImageStore> image_store, CameraCapture* cam_capture) 
         : Stream(image_store, cam_capture) {};
 void MockStream::register_frame_queue(std::shared_ptr<FrameQueue> frame_queue) {
+        std::lock_guard<std::mutex> lock(queue_mutex);
         this->frame_queue = frame_queue;
         queue_registered = true;
     };
@@ -45,6 +46,7 @@ void MockStream::stop() {
     };
 
 void MockStream::simulate_frame(std::shared_ptr<FrameEvent> frame) {
+        std::lock_guard<std::mutex> lock(queue_mutex);
         if (queue_registered && frame_queue) {
             frame_queue->push(frame);
         }
@@ -55,6 +57,7 @@ bool MockStream::is_running() {
     };
 
 bool MockStream::has_queue() {
+        std::lock_guard<std::mutex> lock(queue_mutex);
         return queue_registered;
     };
 
@@ -73,7 +76,13 @@ void MockSubscriber::stop() {
     };
 
 void MockSubscriber::notify(std::shared_ptr<Event> event) {
-        received_events.push_back(event);
+        std::lock_guard<std::mutex> lock(events_mutex);
+        received.push_back(event);
+    };
+
+std::vector<std::shared_ptr<Event>> MockSubscriber::received_events() const {
+        std::lock_guard<std::mutex> lock(events_mutex);
+        return received;
     };
 
 void MockSubscriber::simulate_event(std::shared_ptr<Event> event) {

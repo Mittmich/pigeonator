@@ -878,8 +878,8 @@ TEST_CASE("EventRecorder writes detection buffer with optional track_uuid column
     auto de_ptr = std::make_shared<DetectionEvent>(de);
     recorder.notify(de_ptr);
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    recorder.stop();
-    // Find detection buffer file
+    // Find detection buffer file (while recording: it is removed once the
+    // recording is finalized)
     bool found = false;
     for (const auto& entry : std::filesystem::directory_iterator(temp_dir)) {
         if (entry.path().filename().string().find("detection_buffer_") != std::string::npos) {
@@ -892,5 +892,6 @@ TEST_CASE("EventRecorder writes detection buffer with optional track_uuid column
         }
     }
     CHECK(found == true);
+    recorder.stop();
     cleanup_directory(temp_dir);
 }

@@ -127,7 +127,7 @@ TEST_CASE("Performance - full detection pipeline throughput") {
     double frame_fps = static_cast<double>(frame_counter->frame_count.load()) / duration_seconds;
 
     size_t det_count = 0;
-    for (const auto& event : mock_subscriber->received_events) {
+    for (const auto& event : mock_subscriber->received_events()) {
         if (event->type == EventType::DETECTION) det_count++;
     }
     double det_per_sec = static_cast<double>(det_count) / duration_seconds;

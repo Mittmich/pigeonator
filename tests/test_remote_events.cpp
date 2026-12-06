@@ -3,6 +3,11 @@
 #include "events.hpp"
 #include "timestamp_utils.hpp"
 #include <memory>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <httplib.h>
+#include <nlohmann/json.hpp>
 #include <queue>
 
 // Helper: build a DetectionEvent with metadata
@@ -28,12 +33,13 @@ static std::shared_ptr<EffectorActionEvent> make_effector_event(const std::strin
     return std::make_shared<EffectorActionEvent>(test_now(), action, meta);
 }
 
-TEST_CASE("EventDispatcher: listens to DETECTION and RECORDING_STOPPED") {
+TEST_CASE("EventDispatcher: listens to DETECTION, RECORDING_STOPPED and EFFECTOR_ACTION") {
     EventDispatcher dispatcher("http://localhost:1");
     auto listening = dispatcher.listening_to();
     CHECK(listening.count(EventType::DETECTION)         == 1);
     CHECK(listening.count(EventType::RECORDING_STOPPED) == 1);
-    CHECK(listening.size() == 2);
+    CHECK(listening.count(EventType::EFFECTOR_ACTION)   == 1);
+    CHECK(listening.size() == 3);
 }
 
 TEST_CASE("EventDispatcher: start and stop without requests") {
@@ -74,4 +80,53 @@ TEST_CASE("EventDispatcher: set_event_queue does not throw") {
     auto q = std::make_shared<EventQueue>();
     dispatcher.set_event_queue(q);
     // Nothing to assert — interface satisfied
+}
+
+TEST_CASE("EventDispatcher: posts effector actions in the server's format") {
+    httplib::Server server;
+    std::mutex mutex;
+    std::condition_variable received_cv;
+    std::string received_body;
+    server.Post("/effectorAction/", [&](const httplib::Request& req, httplib::Response& res) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            received_body = req.body;
+        }
+        received_cv.notify_all();
+        res.set_content("{}", "application/json");
+    });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    std::thread server_thread([&] { server.listen_after_bind(); });
+
+    EventDispatcher dispatcher("http://127.0.0.1:" + std::to_string(port));
+    dispatcher.start();
+    // detection one second before the action, in epoch milliseconds
+    Timestamp action_time = test_now();
+    Timestamp detection_time = action_time - std::chrono::seconds(1);
+    std::map<std::string, std::string> meta{
+        {"triggered_class", "Pigeon"},
+        {"detection_timestamp_ms", std::to_string(detection_time.time_since_epoch().count())}};
+    dispatcher.notify(std::make_shared<EffectorActionEvent>(action_time, "effect_activated", meta));
+
+    std::string body;
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        received_cv.wait_for(lock, std::chrono::seconds(5), [&] { return !received_body.empty(); });
+        body = received_body;
+    }
+    dispatcher.stop();
+    server.stop();
+    server_thread.join();
+
+    REQUIRE(!body.empty());
+    auto json = nlohmann::json::parse(body);
+    CHECK(json["action"] == "effect_activated");
+    // EffectorActionPost.action_metadata is a string on the server
+    REQUIRE(json["action_metadata"].is_string());
+    CHECK(nlohmann::json::parse(json["action_metadata"].get<std::string>())["triggered_class"] == "Pigeon");
+    // naive timestamps without zone, detection before action
+    std::string detection_ts = json["detection_timestamp"];
+    std::string action_ts = json["action_timestamp"];
+    CHECK(detection_ts.size() == 19);
+    CHECK(detection_ts < action_ts);
 }

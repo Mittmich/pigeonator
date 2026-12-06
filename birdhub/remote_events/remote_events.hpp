@@ -20,6 +20,7 @@
  * Endpoints:
  *   POST {server}/detections/   — on DETECTION
  *   POST {server}/recordings/   — on RECORDING_STOPPED
+ *   POST {server}/effectorAction/ — on EFFECTOR_ACTION
  *
  * Optional HTTP Basic Auth and SSL verification control.
  */
@@ -28,7 +29,8 @@ public:
     EventDispatcher(
         std::string server_address,
         std::string user     = "",
-        std::string password = ""
+        std::string password = "",
+        bool verify_ssl      = true
     );
     ~EventDispatcher() override;
 
@@ -44,10 +46,12 @@ private:
     void dispatch(std::shared_ptr<Event> event);
     void send_detection(std::shared_ptr<DetectionEvent> event);
     void send_recording_stopped(std::shared_ptr<RecordingStoppedEvent> event);
+    void send_effector_action(std::shared_ptr<EffectorActionEvent> event);
 
     std::string server_address;
     std::string user;
     std::string password;
+    bool verify_ssl;
 
     // Dispatch queue fed by notify(), drained by the worker thread
     std::queue<std::shared_ptr<Event>> pending;

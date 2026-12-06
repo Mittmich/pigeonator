@@ -74,7 +74,7 @@ TEST_CASE("VideoEventManager - Frame event propagation") {
     // Allow time for processing
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
-    CHECK(subscriber->received_events.size() == 1);
+    CHECK(subscriber->received_events().size() == 1);
     // stop manager
     manager.stop();
     manager_thread.join();
@@ -111,8 +111,8 @@ TEST_CASE("VideoEventManager - Event propagation") {
     
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
-    CHECK(subscriber->received_events.size() == 1);
-    CHECK(subscriber->received_events[0]->type == EventType::DETECTION);
+    CHECK(subscriber->received_events().size() == 1);
+    CHECK(subscriber->received_events()[0]->type == EventType::DETECTION);
     
     manager.stop();
     manager_thread.join();
@@ -152,8 +152,8 @@ TEST_CASE("VideoEventManager - Multiple subscribers") {
     
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     
-    CHECK(subscriber1->received_events.size() == 1);
-    CHECK(subscriber2->received_events.size() == 1);
+    CHECK(subscriber1->received_events().size() == 1);
+    CHECK(subscriber2->received_events().size() == 1);
     
     manager.stop();
     manager_thread.join();
