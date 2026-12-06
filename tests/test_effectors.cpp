@@ -20,8 +20,8 @@ static std::shared_ptr<DetectionEvent> make_detection_event(const std::string& l
 }
 
 // Helper: attach an event queue to a subscriber
-static std::shared_ptr<std::queue<std::shared_ptr<Event>>> attach_queue(Subscriber& s) {
-    auto q = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+static std::shared_ptr<EventQueue> attach_queue(Subscriber& s) {
+    auto q = std::make_shared<EventQueue>();
     s.set_event_queue(q);
     return q;
 }

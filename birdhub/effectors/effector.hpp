@@ -21,7 +21,7 @@ public:
     std::set<EventType> listening_to() override;
     void start() override;
     void stop() override;
-    void set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) override;
+    void set_event_queue(std::shared_ptr<EventQueue> event_queue) override;
     void notify(std::shared_ptr<Event> event) override;
 
     virtual void trigger(const Detection& detection) = 0;
@@ -34,7 +34,7 @@ protected:
     std::vector<std::string> target_classes;
     std::chrono::seconds cooldown;
     std::optional<Timestamp> last_activation;
-    std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue;
+    std::shared_ptr<EventQueue> event_queue;
 
 private:
     bool is_target_class(const Detection& detection) const;

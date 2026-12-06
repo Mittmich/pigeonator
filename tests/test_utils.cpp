@@ -33,7 +33,7 @@ void ConstantMockCameraCapture::stopStreaming() {};
 // MockStream class
 MockStream::MockStream(std::shared_ptr<ImageStore> image_store, CameraCapture* cam_capture) 
         : Stream(image_store, cam_capture) {};
-void MockStream::register_frame_queue(std::shared_ptr<std::queue<std::shared_ptr<FrameEvent>>> frame_queue) {
+void MockStream::register_frame_queue(std::shared_ptr<FrameQueue> frame_queue) {
         this->frame_queue = frame_queue;
         queue_registered = true;
     };
@@ -60,7 +60,7 @@ bool MockStream::has_queue() {
 
 // MockSubscriber class
 
-void MockSubscriber::set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) {
+void MockSubscriber::set_event_queue(std::shared_ptr<EventQueue> event_queue) {
         this->event_queue = event_queue;
     };
 

@@ -36,7 +36,7 @@ public:
     std::set<EventType> listening_to() override;
     void start() override;
     void stop() override;
-    void set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) override;
+    void set_event_queue(std::shared_ptr<EventQueue> event_queue) override;
     void notify(std::shared_ptr<Event> event) override;
 
 private:
@@ -58,5 +58,5 @@ private:
     std::atomic<bool> running{false};
 
     // Not used for dispatching, kept to satisfy Subscriber interface
-    std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue;
+    std::shared_ptr<EventQueue> event_queue;
 };

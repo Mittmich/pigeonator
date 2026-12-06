@@ -131,7 +131,7 @@ TEST_CASE("BirdDetectorYolov5 - Event System Integration") {
     );
     
     SUBCASE("Detector can be registered with event queue") {
-        auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+        auto event_queue = std::make_shared<EventQueue>();
         
         CHECK_NOTHROW(detector.set_event_queue(event_queue));
     }

@@ -5,6 +5,13 @@ cli11/2.3.0
 cpp-httplib/0.18.0
 nlohmann_json/3.11.3
 
+[options]
+# the ffmpeg recipe links a libwebp target the libwebp package no longer
+# exports, which breaks OpenCV's configure; WebP is not needed for video
+ffmpeg/*:with_libwebp=False
+# needed for https:// birdhub servers
+cpp-httplib/*:with_openssl=True
+
 [generators]
 CMakeDeps
 CMakeToolchain

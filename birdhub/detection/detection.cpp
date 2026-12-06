@@ -1,4 +1,5 @@
 #include "detection.hpp"
+#include <opencv2/core/cuda.hpp>
 #include <string>
 #include <iostream>
 #include <fstream>
@@ -30,7 +31,7 @@ std::set<EventType> Detector::listening_to() {
     return listening_events;
 }
 
-void Detector::set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) {
+void Detector::set_event_queue(std::shared_ptr<EventQueue> event_queue) {
     this->event_write_queue = event_queue;
     this->queue_registered = true;
 }
@@ -67,27 +68,20 @@ void Detector::stop() {
 void Detector::_start() {
     while (this->running) {
         poll_read_queue();
-        std::this_thread::sleep_for(std::chrono::milliseconds(10)); // Add sleep
     }
 }
 
 void Detector::poll_read_queue() {
-    // check if event queue is empty
-    if (this->event_read_queue.empty()) {
+    // Block briefly for the next frame so the thread neither spins nor
+    // misses the stop signal for long.
+    auto event = this->event_read_queue.wait_pop_for(std::chrono::milliseconds(50));
+    if (!event.has_value()) {
         return;
     }
-    // get event from queue
-    std::shared_ptr<FrameEvent> event = this->event_read_queue.front();
-    std::optional<DetectionEvent> detections = detect(event);
-    // check if detections are present
+    std::optional<DetectionEvent> detections = detect(event.value());
     if (detections.has_value()) {
-        // print detections with a nicely formatted timestamp
-        auto timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(detections.value().get_timestamp().time_since_epoch()).count();
-        std::cout << "Detections at " << timestamp_ms << "ms since epoch" << std::endl;
         this->event_write_queue->push(std::make_shared<DetectionEvent>(detections.value()));
     }
-    // remove event from read queue
-    this->event_read_queue.pop();
 }
 
 MotionDetector::MotionDetector(
@@ -127,11 +121,12 @@ std::optional<DetectionEvent> MotionDetector::detect(std::shared_ptr<FrameEvent>
     if (frame_event->get_timestamp() < std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()) - max_delay) {
         return std::nullopt;
     }
-    // check whether image exists
-    if (!image_store->get(frame_event->get_timestamp()).has_value()) {
+    // single lookup: the frame may be evicted between two calls
+    std::optional<cv::Mat> stored_image = image_store->get(frame_event->get_timestamp());
+    if (!stored_image.has_value()) {
         return std::nullopt;
     }
-    cv::Mat current_image = image_store->get(frame_event->get_timestamp()).value();
+    cv::Mat current_image = stored_image.value();
     // preprocess image
     cv::Mat processed_image = preprocess_image(current_image);
     // check if previous image is empty
@@ -246,8 +241,8 @@ void BirdDetectorYolov5::load_model() {
             throw std::runtime_error("Failed to load ONNX model from: " + model_path);
         }
         
-        // Use GPU if available
-        if (cv::dnn::DNN_BACKEND_CUDA) {
+        // Use GPU only if OpenCV was built with CUDA and a device exists
+        if (cv::cuda::getCudaEnabledDeviceCount() > 0) {
             net.setPreferableBackend(cv::dnn::DNN_BACKEND_CUDA);
             net.setPreferableTarget(cv::dnn::DNN_TARGET_CUDA);
         } else {
@@ -331,17 +326,10 @@ void BirdDetectorYolov5::load_class_names_from_model() {
 }
 
 cv::Mat BirdDetectorYolov5::preprocess_image(const cv::Mat& image) {
-    cv::Mat resized;
-    cv::resize(image, resized, image_size);
-    
-    // Convert BGR to RGB
-    cv::Mat rgb;
-    cv::cvtColor(resized, rgb, cv::COLOR_BGR2RGB);
-    
-    // Create blob from image
+    // Same as the Python version: stretch-resize to the model size, scale
+    // to [0, 1] and convert BGR -> RGB exactly once (swapRB = true).
     cv::Mat blob;
-    cv::dnn::blobFromImage(rgb, blob, 1.0/255.0, image_size, cv::Scalar(0,0,0), true, false, CV_32F);
-    
+    cv::dnn::blobFromImage(image, blob, 1.0/255.0, image_size, cv::Scalar(0,0,0), true, false, CV_32F);
     return blob;
 }
 
@@ -444,12 +432,12 @@ std::optional<DetectionEvent> BirdDetectorYolov5::detect(std::shared_ptr<FrameEv
         return std::nullopt;
     }
     
-    // Check whether image exists
-    if (!image_store->get(frame_event->get_timestamp()).has_value()) {
+    // single lookup: the frame may be evicted between two calls
+    std::optional<cv::Mat> stored_image = image_store->get(frame_event->get_timestamp());
+    if (!stored_image.has_value()) {
         return std::nullopt;
     }
-    
-    cv::Mat image = image_store->get(frame_event->get_timestamp()).value();
+    cv::Mat image = stored_image.value();
     cv::Size original_size = image.size();
     
     // Preprocess image
@@ -985,107 +973,74 @@ MotionActivatedDetector::MotionActivatedDetector(
 
 MotionActivatedDetector::~MotionActivatedDetector() = default;
 
+namespace {
+// Copy detections, adding activation metadata and keeping all other fields
+// (including track UUIDs, which downstream recording relies on).
+void append_with_activation_meta(
+    std::vector<Detection>& out,
+    const DetectionEvent& result,
+    const std::map<std::string, std::string>& extra_meta
+) {
+    for (const auto& detection : result.get_detections()) {
+        std::map<std::string, std::string> meta = detection.get_meta_data().value_or(
+            std::map<std::string, std::string>{});
+        for (const auto& [k, v] : extra_meta) {
+            meta[k] = v;
+        }
+        out.emplace_back(
+            detection.get_timestamp(),
+            detection.get_frame_event(),
+            detection.get_labels(),
+            detection.get_confidences(),
+            detection.get_bounding_boxes(),
+            detection.get_detection_areas(),
+            meta,
+            detection.get_track_uuids()
+        );
+    }
+}
+}
+
 std::optional<DetectionEvent> MotionActivatedDetector::detect(
     std::shared_ptr<FrameEvent> frame_event
 ) {
-    // Always update frame history to keep recent frames available
-    update_frame_history(frame_event);
-    
-    // Check for motion detection
     std::optional<DetectionEvent> motion_result = motion_detector->detect(frame_event);
-    
+    std::vector<Detection> collected;
+    std::map<std::string, std::string> activation_meta;
+
     if (motion_result.has_value()) {
-        // Motion detected! Set up for secondary detection
+        const bool motion_onset = !motion_detected_recently;
         motion_detected_recently = true;
         slack_frames_remaining = slack_frames;
-        
-        // Process all accumulated frames through secondary detector
-        process_accumulated_frames();
-        
-        // Now process the current frame through secondary detector
-        std::optional<DetectionEvent> secondary_result = secondary_detector->detect(frame_event);
-        
-        if (secondary_result.has_value()) {
-            // Enhance metadata to indicate this was motion-activated
-            std::vector<Detection> enhanced_detections;
-            
-            for (const auto& detection : secondary_result.value().get_detections()) {
-                auto meta_data = detection.get_meta_data();
-                std::map<std::string, std::string> enhanced_meta;
-                
-                if (meta_data.has_value()) {
-                    enhanced_meta = meta_data.value();
-                }
-                
-                enhanced_meta["activation_type"] = "motion_triggered";
-                enhanced_meta["motion_detector_triggered"] = "true";
-                
-                Detection enhanced_detection(
-                    detection.get_timestamp(),
-                    detection.get_frame_event(),
-                    detection.get_labels(),
-                    detection.get_confidences(),
-                    detection.get_bounding_boxes(),
-                    detection.get_detection_areas(),
-                    enhanced_meta
-                );
-                
-                enhanced_detections.push_back(enhanced_detection);
-            }
-            
-            return DetectionEvent(
-                frame_event->get_timestamp(),
-                enhanced_detections
-            );
+        activation_meta = {{"activation_type", "motion_triggered"},
+                           {"motion_detector_triggered", "true"}};
+        if (motion_onset) {
+            // Give the secondary detector the frames just before the motion
+            // started, once per motion event (not on every motion frame).
+            collected = process_accumulated_frames(activation_meta);
         }
     } else if (motion_detected_recently && slack_frames_remaining > 0) {
         // No motion this frame, but we're still in the slack period
         slack_frames_remaining--;
-        
-        // Continue processing frames through secondary detector
-        std::optional<DetectionEvent> secondary_result = secondary_detector->detect(frame_event);
-        
-        if (secondary_result.has_value()) {
-            // Enhance metadata to indicate this was motion-activated (slack period)
-            std::vector<Detection> enhanced_detections;
-            
-            for (const auto& detection : secondary_result.value().get_detections()) {
-                auto meta_data = detection.get_meta_data();
-                std::map<std::string, std::string> enhanced_meta;
-                
-                if (meta_data.has_value()) {
-                    enhanced_meta = meta_data.value();
-                }
-                
-                enhanced_meta["activation_type"] = "motion_triggered_slack";
-                enhanced_meta["slack_frames_remaining"] = std::to_string(slack_frames_remaining);
-                
-                Detection enhanced_detection(
-                    detection.get_timestamp(),
-                    detection.get_frame_event(),
-                    detection.get_labels(),
-                    detection.get_confidences(),
-                    detection.get_bounding_boxes(),
-                    detection.get_detection_areas(),
-                    enhanced_meta
-                );
-                
-                enhanced_detections.push_back(enhanced_detection);
-            }
-            
-            return DetectionEvent(
-                frame_event->get_timestamp(),
-                enhanced_detections
-            );
-        }
-        
-        // Reset motion state if slack period expired
-        if (slack_frames_remaining == 0) {
-            reset_motion_state();
-        }
+        activation_meta = {{"activation_type", "motion_triggered_slack"},
+                           {"slack_frames_remaining", std::to_string(slack_frames_remaining)}};
+    } else {
+        // Idle: only remember the frame for a later motion onset.
+        update_frame_history(frame_event);
+        return std::nullopt;
     }
-    
-    return std::nullopt;
+
+    std::optional<DetectionEvent> secondary_result = secondary_detector->detect(frame_event);
+    if (secondary_result.has_value()) {
+        append_with_activation_meta(collected, secondary_result.value(), activation_meta);
+    }
+    if (!motion_result.has_value() && slack_frames_remaining == 0) {
+        reset_motion_state();
+    }
+    if (collected.empty()) {
+        return std::nullopt;
+    }
+    return DetectionEvent(frame_event->get_timestamp(), collected);
 }
 
 void MotionActivatedDetector::update_frame_history(std::shared_ptr<FrameEvent> frame_event) {
@@ -1097,14 +1052,20 @@ void MotionActivatedDetector::update_frame_history(std::shared_ptr<FrameEvent> f
     }
 }
 
-void MotionActivatedDetector::process_accumulated_frames() {
-    // Process all frames in history through secondary detector
-    // This ensures the secondary detector has context from before motion was detected
+std::vector<Detection> MotionActivatedDetector::process_accumulated_frames(
+    const std::map<std::string, std::string>& activation_meta
+) {
+    // Run the frames buffered while idle through the secondary detector and
+    // keep what it finds (a sequence detector may reach consensus here).
+    std::vector<Detection> collected;
     for (const auto& historical_frame : frame_history) {
-        // Process but don't emit results from historical frames
-        // This builds up internal state in the secondary detector
-        secondary_detector->detect(historical_frame);
+        auto result = secondary_detector->detect(historical_frame);
+        if (result.has_value()) {
+            append_with_activation_meta(collected, result.value(), activation_meta);
+        }
     }
+    frame_history.clear();
+    return collected;
 }
 
 void MotionActivatedDetector::reset_motion_state() {

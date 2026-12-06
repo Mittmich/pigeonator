@@ -10,110 +10,116 @@ std::atomic<bool> g_shutdown_requested{false};
 
 
 void VideoEventManager::add_subscriber(std::shared_ptr<Subscriber> subscriber) {
-    // add subscriber to the  vector of subscribers
     this->subscribers.push_back(subscriber);
-    // set the event queue for the subscriber
     subscriber->set_event_queue(this->event_queue);
 }
 
+void VideoEventManager::dispatch(const std::shared_ptr<Event>& event) {
+    for (auto &subscriber : this->subscribers) {
+        auto listening = subscriber->listening_to();
+        if (listening.count(event->type) > 0) {
+            subscriber->notify(event);
+        }
+    }
+}
+
+void VideoEventManager::log_event_summary(const std::shared_ptr<Event>& event) {
+    // structured logging (mirrors Python orchestration)
+    if (event->type == EventType::DETECTION) {
+        auto det = std::static_pointer_cast<DetectionEvent>(event);
+        auto detections = det->get_detections();
+        if (!detections.empty()) {
+            auto& last = detections.back();
+            std::string info;
+            if (last.get_labels() && !last.get_labels().value().empty()) {
+                info += "class=" + last.get_labels().value().front();
+            }
+            if (last.get_confidences() && !last.get_confidences().value().empty()) {
+                info += " confidence=" + std::to_string(last.get_confidences().value().front());
+            }
+            log_event("INFO", "detection", info);
+        }
+    } else if (event->type == EventType::EFFECTOR_ACTION) {
+        auto eff = std::static_pointer_cast<EffectorActionEvent>(event);
+        std::string info = "action=" + eff->get_action();
+        for (const auto& [k, v] : eff->get_meta_data()) {
+            info += " " + k + "=" + v;
+        }
+        log_event("INFO", "effect_activated", info);
+    }
+}
+
 void VideoEventManager::run() {
-    // register the frame queue with the stream
+    this->run_active = true;
+    this->running = true;
     this->stream.register_frame_queue(this->frame_queue);
-    // start the stream
     this->stream.start();
-    // call the start method for all subscribers
     for (auto &subscriber : this->subscribers) {
         subscriber->start();
     }
-    // set running flag to true
-    this->running = true;
-    // run the event manager
-    while (true) {
-        // check whether event manager should continue to run
-        if (!this->running || g_shutdown_requested) {
-            break;
-        }
-        // check frame queue
-        if (!this->frame_queue->empty()) {
-            std::shared_ptr<FrameEvent> frame_event = this->frame_queue->front();
-            for (auto &subscriber : this->subscribers) {
-                // check if subscriber is listening to the frame event
-                if (subscriber->listening_to().find(EventType::NEW_FRAME) != subscriber->listening_to().end()) {
-                    subscriber->notify(frame_event);
-                }
-            }
-            // remove the frame token from the queue
-            this->frame_queue->pop();
-        }
-        // check if event queue is empty
-        if (this->event_queue->empty()) {
-            continue;
-        }
-        // get the event from the queue
-        auto event = this->event_queue->front();
 
-        // structured logging (mirrors Python orchestration)
-        if (event->type == EventType::DETECTION) {
-            auto det = std::static_pointer_cast<DetectionEvent>(event);
-            auto detections = det->get_detections();
-            if (!detections.empty()) {
-                auto& last = detections.back();
-                std::string info;
-                if (last.get_labels() && !last.get_labels().value().empty()) {
-                    info += "class=" + last.get_labels().value().front();
-                }
-                if (last.get_confidences() && !last.get_confidences().value().empty()) {
-                    info += " confidence=" + std::to_string(last.get_confidences().value().front());
-                }
-                log_event("INFO", "detection", info);
-            }
-        } else if (event->type == EventType::EFFECTOR_ACTION) {
-            auto eff = std::static_pointer_cast<EffectorActionEvent>(event);
-            std::string info = "action=" + eff->get_action();
-            for (const auto& [k, v] : eff->get_meta_data()) {
-                info += " " + k + "=" + v;
-            }
-            log_event("INFO", "effect_activated", info);
+    while (this->running && !g_shutdown_requested) {
+        // Events from subscribers are rare; handle all that are pending first.
+        while (auto event = this->event_queue->try_pop()) {
+            log_event_summary(event.value());
+            dispatch(event.value());
         }
+        // Then wait (briefly, so new events are not delayed) for the next frame.
+        if (auto frame_event = this->frame_queue->wait_pop_for(std::chrono::milliseconds(5))) {
+            dispatch(frame_event.value());
+        }
+    }
 
-        // notify all subscribers
-        for (auto &subscriber : this->subscribers) {
-            // check if subscriber is listening to the event type
-            if (subscriber->listening_to().find(event->type) != subscriber->listening_to().end()) {
-                // update the subscriber
-                subscriber->notify(event);
-            }
-        }
-        // remove the event from the queue
-        this->event_queue->pop();
-    }
-    
-    // If shutdown was requested by signal, call stop to clean up properly
-    if (g_shutdown_requested) {
-        this->stop();
-    }
+    shutdown();
+    this->run_active = false;
 }
 
 void VideoEventManager::stop() {
-    // stop the stream
-    this->stream.stop();
-    // stop all subscribers
-    for (auto &subscriber : this->subscribers) {
-        subscriber->stop();
-    }
-    // set running flag to false
+    // Only request the stop; the thread inside run() performs the shutdown
+    // so that subscribers are never notified from two threads at once.
     this->running = false;
+    if (!this->run_active) {
+        shutdown();
+    }
+}
+
+void VideoEventManager::shutdown() {
+    std::lock_guard<std::mutex> lock(this->shutdown_mutex);
+    if (this->shut_down) {
+        return;
+    }
+    this->shut_down = true;
+    this->stream.stop();
+    // Stop frame consumers (detectors, recorders) first: they may still emit
+    // events while finishing, e.g. a RecordingStoppedEvent.
+    for (auto &subscriber : this->subscribers) {
+        if (subscriber->listening_to().count(EventType::NEW_FRAME) > 0) {
+            subscriber->stop();
+        }
+    }
+    // Hand those last events to the subscribers that are still running.
+    while (auto event = this->event_queue->try_pop()) {
+        log_event_summary(event.value());
+        for (auto &subscriber : this->subscribers) {
+            auto listening = subscriber->listening_to();
+            if (listening.count(EventType::NEW_FRAME) == 0 && listening.count(event.value()->type) > 0) {
+                subscriber->notify(event.value());
+            }
+        }
+    }
+    for (auto &subscriber : this->subscribers) {
+        if (subscriber->listening_to().count(EventType::NEW_FRAME) == 0) {
+            subscriber->stop();
+        }
+    }
 }
 
 VideoEventManager::VideoEventManager(Stream &stream) : stream(stream) {
-    // create event queue
-    this->event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
-    // create frame queue
-    this->frame_queue = std::make_shared<std::queue<std::shared_ptr<FrameEvent>>>();
+    this->event_queue = std::make_shared<EventQueue>();
+    this->frame_queue = std::make_shared<FrameQueue>();
 }
 
 VideoEventManager::~VideoEventManager() {
-    // stop the event manager
     this->stop();
 }
 
@@ -123,15 +129,13 @@ void VideoEventManager::setup_signal_handlers() {
     sa.sa_handler = VideoEventManager::signal_handler;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = 0;
-    
+
     // Register handler for SIGTERM and SIGINT
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGINT, &sa, nullptr);
 }
 
-void VideoEventManager::signal_handler(int signal) {
-    std::cout << "\nReceived signal " << signal << ", initiating graceful shutdown..." << std::endl;
+void VideoEventManager::signal_handler(int) {
+    // Only async-signal-safe work here: set the flag that run() polls.
     g_shutdown_requested = true;
-    // wait for a short time to allow the event manager to stop gracefully
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
 }

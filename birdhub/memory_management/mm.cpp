@@ -22,6 +22,15 @@ void ImageStore::put(Timestamp timestamp, cv::Mat &image)
     {
         throw std::invalid_argument("Image must not be empty.");
     }
+    std::lock_guard<std::mutex> lock(this->mutex);
+    // two frames in the same millisecond: keep the newer one, and don't
+    // queue the key twice (that would evict it early)
+    auto existing = this->image_map.find(timestamp);
+    if (existing != this->image_map.end())
+    {
+        existing->second = image;
+        return;
+    }
     // check if store is full
     if (this->timestamp_queue.size() >= this->size)
     {
@@ -37,10 +46,11 @@ void ImageStore::put(Timestamp timestamp, cv::Mat &image)
 
 std::optional<cv::Mat> ImageStore::get(Timestamp timestamp)
 {
-    // check if timestamp is in store
-    if (this->image_map.count(timestamp) == 0)
+    std::lock_guard<std::mutex> lock(this->mutex);
+    auto it = this->image_map.find(timestamp);
+    if (it == this->image_map.end())
     {
         return std::nullopt;
     }
-    return this->image_map[timestamp];
+    return it->second;
 }

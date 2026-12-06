@@ -62,3 +62,6 @@ target_include_directories(perf_tests PUBLIC
                            )
 target_link_libraries(perf_tests PRIVATE doctest::doctest ${OpenCV_LIBS})
 target_link_libraries(perf_tests PUBLIC Events Video Detection Orchestration Recorder MemoryManagement test_utils)
+
+# Tests read fixtures (weights/, tests/test_videos/) relative to the repo root.
+add_test(NAME all_tests COMMAND all_tests WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})

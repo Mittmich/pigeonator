@@ -190,6 +190,8 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             );
 
             auto mock_subscriber = std::make_shared<MockSubscriber>();
+
+            mock_subscriber->event_types = {EventType::DETECTION, EventType::EFFECTOR_ACTION, EventType::RECORDING_STOPPED};
             
             VideoEventManager event_manager(*video_stream);
             event_manager.add_subscriber(motion_detector);
@@ -256,6 +258,8 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             );
 
             auto mock_subscriber = std::make_shared<MockSubscriber>();
+
+            mock_subscriber->event_types = {EventType::DETECTION, EventType::EFFECTOR_ACTION, EventType::RECORDING_STOPPED};
             
             VideoEventManager event_manager(*video_stream);
             event_manager.add_subscriber(bird_detector);
@@ -330,6 +334,8 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             );
 
             auto mock_subscriber = std::make_shared<MockSubscriber>();
+
+            mock_subscriber->event_types = {EventType::DETECTION, EventType::EFFECTOR_ACTION, EventType::RECORDING_STOPPED};
             
             VideoEventManager event_manager(*video_stream);
             event_manager.add_subscriber(single_class_sequence_detector);
@@ -416,6 +422,8 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             );
 
             auto mock_subscriber = std::make_shared<MockSubscriber>();
+
+            mock_subscriber->event_types = {EventType::DETECTION, EventType::EFFECTOR_ACTION, EventType::RECORDING_STOPPED};
             
             VideoEventManager event_manager(*video_stream);
             event_manager.add_subscriber(motion_activated_detector);
@@ -475,6 +483,8 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
                 std::vector<std::string>{"Pigeon"}, std::chrono::seconds(0));
 
             auto mock_subscriber = std::make_shared<MockSubscriber>();
+
+            mock_subscriber->event_types = {EventType::DETECTION, EventType::EFFECTOR_ACTION, EventType::RECORDING_STOPPED};
 
             VideoEventManager event_manager(*video_stream);
             event_manager.add_subscriber(motion_activated_detector);
@@ -541,6 +551,8 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             auto event_dispatcher = std::make_shared<EventDispatcher>(server.url());
 
             auto mock_subscriber = std::make_shared<MockSubscriber>();
+
+            mock_subscriber->event_types = {EventType::DETECTION, EventType::EFFECTOR_ACTION, EventType::RECORDING_STOPPED};
 
             VideoEventManager event_manager(*video_stream);
             event_manager.add_subscriber(motion_activated_detector);
@@ -611,6 +623,8 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             auto event_dispatcher = std::make_shared<EventDispatcher>(server.url());
 
             auto mock_subscriber = std::make_shared<MockSubscriber>();
+
+            mock_subscriber->event_types = {EventType::DETECTION, EventType::EFFECTOR_ACTION, EventType::RECORDING_STOPPED};
 
             VideoEventManager event_manager(*video_stream);
             event_manager.add_subscriber(motion_activated_detector);

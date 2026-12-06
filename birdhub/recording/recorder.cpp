@@ -14,13 +14,31 @@ Recorder::Recorder(
     std::set<EventType> listening_events,
     std::shared_ptr<ImageStore> image_store,
     const std::string& output_directory,
-    cv::Size frame_size
-) : listening_events(listening_events), image_store(image_store), output_directory(output_directory) {
+    cv::Size frame_size,
+    int fps
+) : listening_events(listening_events), frame_size(frame_size), fps(fps),
+    output_directory(output_directory), image_store(image_store) {
     // Create output directory if it doesn't exist
     std::filesystem::create_directories(output_directory);
-    // Set desired frame size
-    this->frame_size = frame_size;
 };
+
+cv::Mat Recorder::fit_to_frame_size(const cv::Mat& frame) {
+    if (this->frame_size.empty()) {
+        this->frame_size = frame.size();
+    }
+    if (frame.size() == this->frame_size) {
+        return frame;
+    }
+    cv::Mat resized;
+    cv::resize(frame, resized, this->frame_size);
+    return resized;
+}
+
+std::string Recorder::file_stamp() {
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::to_string(ms);
+}
 
 Recorder::~Recorder() {
     if (running) {
@@ -35,7 +53,7 @@ std::set<EventType> Recorder::listening_to() {
     return listening_events;
 }
 
-void Recorder::set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) {
+void Recorder::set_event_queue(std::shared_ptr<EventQueue> event_queue) {
     this->event_queue = event_queue;
     this->queue_registered = true;
 }
@@ -45,8 +63,6 @@ void Recorder::notify(std::shared_ptr<Event> event) {
     if (listening_events.find(event->type) == listening_events.end()) {
         return;
     }
-    // thread-safe push the event to the read queue
-    std::lock_guard<std::mutex> lock(queue_mutex);
     this->event_read_queue.push(event);
 }
 
@@ -57,16 +73,6 @@ void Recorder::start() {
     }
     // set running flag that is used to stop the thread
     this->running = true;
-    // open video writer if not already opened
-    if (!video_writer.isOpened()) {
-        // create a video writer with a filename in the specified directory
-        std::string filename = "recording_" + std::to_string(std::time(nullptr)) + ".mp4";
-        std::filesystem::path full_path = std::filesystem::path(output_directory) / filename;
-        video_writer.open(full_path.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), this->fps, this->frame_size, true);
-        if (!video_writer.isOpened()) {
-            throw std::runtime_error("Could not open video writer.");
-        }
-    }
     // start thread
     this->recording_thread = std::thread(&Recorder::_start, this);
 }
@@ -91,17 +97,10 @@ void Recorder::_start() {
 }
 
 void Recorder::poll_read_queue() {
-    std::optional<std::shared_ptr<Event>> event_opt;
-    
-    // Thread-safe check and pop from queue
-    {
-        std::lock_guard<std::mutex> lock(queue_mutex);
-        if (!this->event_read_queue.empty()) {
-            event_opt = this->event_read_queue.front();
-            this->event_read_queue.pop();
-        }
-    }
-    
+    // Block briefly for the next event so the thread does not spin.
+    std::optional<std::shared_ptr<Event>> event_opt =
+        this->event_read_queue.wait_pop_for(std::chrono::milliseconds(50));
+
     // If no event was available, return early
     if (!event_opt.has_value()) {
         return;
@@ -136,8 +135,13 @@ ContinuousRecorder::ContinuousRecorder(
     std::set<EventType> listening_events,
     std::shared_ptr<ImageStore> image_store,
     const std::string& output_directory,
-    cv::Size frame_size
-) : Recorder(listening_events, image_store, output_directory, frame_size) {
+    cv::Size frame_size,
+    int fps
+) : Recorder(listening_events, image_store, output_directory, frame_size, fps) {
+}
+
+void ContinuousRecorder::start() {
+    Recorder::start();
 }
 ContinuousRecorder::~ContinuousRecorder() {
     if (running) {
@@ -146,13 +150,21 @@ ContinuousRecorder::~ContinuousRecorder() {
 }
 
 void ContinuousRecorder::handle_new_frame(std::shared_ptr<FrameEvent> frame_event) {
-    // Check if the image exists in the image store
-    if (!image_store->get(frame_event->get_timestamp()).has_value()) {
+    std::optional<cv::Mat> frame = image_store->get(frame_event->get_timestamp());
+    if (!frame.has_value()) {
         return; // No image available for this timestamp
     }
-    cv::Mat frame = image_store->get(frame_event->get_timestamp()).value();
-    // Write the frame to the video file
-    video_writer.write(frame);
+    cv::Mat out = fit_to_frame_size(frame.value());
+    // Open the writer on the first frame, once the frame size is known.
+    if (!video_writer.isOpened()) {
+        std::string filename = "recording_" + file_stamp() + ".mp4";
+        std::filesystem::path full_path = std::filesystem::path(output_directory) / filename;
+        video_writer.open(full_path.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), this->fps, this->frame_size, true);
+        if (!video_writer.isOpened()) {
+            throw std::runtime_error("Could not open video writer.");
+        }
+    }
+    video_writer.write(out);
 }
 void ContinuousRecorder::handle_detection(std::shared_ptr<DetectionEvent> detection_event) {
     // For continuous recording, we ignore detection events
@@ -171,7 +183,7 @@ EventRecorder::EventRecorder(
     int fps,
     int look_back_frames,
     cv::Size frame_size
-) : Recorder(listening_events, image_store, output_directory, frame_size), slack(slack), fps(fps), look_back_frames(look_back_frames) {
+) : Recorder(listening_events, image_store, output_directory, frame_size, fps), slack(slack), look_back_frames(look_back_frames) {
 
 }
 
@@ -212,9 +224,14 @@ void EventRecorder::_clear_buffers() {
 
 
 void EventRecorder::_write_frame_to_filebuffer(std::shared_ptr<FrameEvent> frame_event) {
+    // The frame may have been evicted from the image store already; skip it
+    // (and its timestamp, so frames and timestamps stay aligned).
+    std::optional<cv::Mat> frame = image_store->get(frame_event->get_timestamp());
+    if (!frame.has_value()) {
+        return;
+    }
     if (videobuffer_writer.isOpened()) {
-        cv::Mat frame = image_store->get(frame_event->get_timestamp()).value();
-        videobuffer_writer.write(frame);
+        videobuffer_writer.write(fit_to_frame_size(frame.value()));
     }
     // update video timestamp buffer
     if (video_timestamp_buffer_file.is_open()) {
@@ -238,7 +255,7 @@ void EventRecorder::_write_detections_to_filebuffer(std::shared_ptr<DetectionEve
                 if (track_uuids.has_value()) {
                     uuid_vec = track_uuids.value();
                 }
-                for (size_t i = 0; i < boxes_vec.size(); ++i) {
+                for (size_t i = 0; i < boxes_vec.size() && i < labels_vec.size(); ++i) {
                     const auto& box = boxes_vec[i];
                     const auto& label = labels_vec[i];
                     detection_buffer_file << detection.get_frame_event()->get_timestamp().time_since_epoch().count() << ","
@@ -378,7 +395,7 @@ void EventRecorder::_create_outputs_from_filebuffers() {
 
     // create new writer
     cv::VideoWriter detection_writer;
-    std::string detection_output_filename = "detections_" + std::to_string(std::time(nullptr)) + ".mp4";
+    std::string detection_output_filename = "detections_" + file_stamp() + ".mp4";
     detection_output_path = std::filesystem::path(output_directory) / detection_output_filename;
     detection_writer.open(detection_output_path.string(),
                           cv::VideoWriter::fourcc('m', 'p', '4', 'v'), this->fps, this->frame_size, true);
@@ -465,6 +482,8 @@ void EventRecorder::_create_outputs_from_filebuffers() {
     }
     // close the video writer
     detection_writer.release();
+    // The annotated video is the result; the intermediate buffers are not needed.
+    _remove_filebuffers();
 
     // Emit RECORDING_STOPPED event so subscribers (e.g. EventDispatcher) can upload the file
     if (event_queue && std::filesystem::exists(detection_output_path)) {
@@ -477,30 +496,54 @@ void EventRecorder::_create_outputs_from_filebuffers() {
     }
 }
 
+void EventRecorder::_remove_filebuffers() {
+    std::error_code ec;
+    for (const auto& path : {video_buffer_full_path, video_timestamp_buffer_full_path,
+                             detection_buffer_full_path, effector_event_full_path}) {
+        if (!path.empty()) {
+            std::filesystem::remove(path, ec);
+        }
+    }
+}
+
 void EventRecorder::_create_filebuffers() {
+    const std::string stamp = file_stamp();
+    // Fix the video size from the frames we are about to write.
+    if (this->frame_size.empty()) {
+        for (const auto& frame_event : video_buffer) {
+            if (auto frame = image_store->get(frame_event->get_timestamp())) {
+                this->frame_size = frame->size();
+                break;
+            }
+        }
+    }
+    if (this->frame_size.empty()) {
+        // no frame seen yet; fall back to the old default
+        this->frame_size = cv::Size(1280, 720);
+    }
     // create image buffer -> this will be a mp4 video
-    std::string video_buffer_filename = "recording_" + std::to_string(std::time(nullptr)) + ".mp4";
+    std::string video_buffer_filename = "recording_" + stamp + ".mp4";
     video_buffer_full_path = std::filesystem::path(output_directory) / video_buffer_filename;
     videobuffer_writer.open(video_buffer_full_path.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), this->fps, this->frame_size, true);
     if (!videobuffer_writer.isOpened()) {
         throw std::runtime_error("Could not open video writer.");
     }
     // create video timestamp buffer as a text file that stores alle timestamps of each frame in the video buffer
-    std::string timestamp_filename = "videobuffer_timestamps_" + std::to_string(std::time(nullptr)) + ".txt";
+    std::string timestamp_filename = "videobuffer_timestamps_" + stamp + ".txt";
     video_timestamp_buffer_full_path = std::filesystem::path(output_directory) / timestamp_filename;
     video_timestamp_buffer_file.open(video_timestamp_buffer_full_path.string(), std::ios::out);
     if (!video_timestamp_buffer_file.is_open()) {
         throw std::runtime_error("Could not open video timestamp buffer file.");
     }
     // create detection buffer
-    std::string detection_buffer_filename = "detection_buffer_" + std::to_string(std::time(nullptr)) + ".txt";
+    std::string detection_buffer_filename = "detection_buffer_" + stamp + ".txt";
     detection_buffer_full_path = std::filesystem::path(output_directory) / detection_buffer_filename;
     detection_buffer_file.open(detection_buffer_full_path.string(), std::ios::out);
     if (!detection_buffer_file.is_open()) {
         throw std::runtime_error("Could not open detection buffer file.");
     }
     // create effectorevent text file
-    std::string effector_event_filename = "effectorevent_buffer_" + std::to_string(std::time(nullptr)) + ".txt";
+    std::string effector_event_filename = "effectorevent_buffer_" + stamp + ".txt";
     effector_event_full_path = std::filesystem::path(output_directory) / effector_event_filename;
     effector_buffer_file.open(effector_event_full_path.string(), std::ios::out);
     if (!effector_buffer_file.is_open()) {
@@ -509,11 +552,8 @@ void EventRecorder::_create_filebuffers() {
 }
 
 void EventRecorder::handle_new_frame(std::shared_ptr<FrameEvent> frame_event) {
-    // Check if the image exists in the image store
     if (!image_store->get(frame_event->get_timestamp()).has_value()) {
-        // log the missing image
-        std::cerr << "No image available " << std::endl;
-        // Return early if no image is available
+        log_event("WARNING", "missing_frame", "frame not in image store");
         return; // No image available for this timestamp
     }
     this->_update_buffers(frame_event);
@@ -522,21 +562,19 @@ void EventRecorder::handle_new_frame(std::shared_ptr<FrameEvent> frame_event) {
         this->_stop_recording_in--;
         // If countdown just reached zero, finalize outputs immediately
         if (this->_stop_recording_in <= 0 && this->videobuffer_writer.isOpened()) {
-            std::cout << "Stopping recording."  << std::endl;
-            log_event("INFO", "recording_stopped", "event recording stopped");
-            this->_create_outputs_from_filebuffers();
-            this->_clear_buffers();
-            this->recording = false;
+            this->_finish_recording();
         }
     } else if (this->videobuffer_writer.isOpened()) {
-        // Log the end of recording
-        std::cout << "Stopping recording."  << std::endl;
-        log_event("INFO", "recording_stopped", "event recording stopped");
-        this->_create_outputs_from_filebuffers();
-        this->_clear_buffers();
-        this->recording = false;
+        this->_finish_recording();
     }
 };
+
+void EventRecorder::_finish_recording() {
+    log_event("INFO", "recording_stopped", "event recording stopped");
+    this->_create_outputs_from_filebuffers();
+    this->_clear_buffers();
+    this->recording = false;
+}
 
 void EventRecorder::handle_detection(std::shared_ptr<DetectionEvent> detection_event) {
     if (this->recording){
@@ -558,7 +596,6 @@ void EventRecorder::handle_detection(std::shared_ptr<DetectionEvent> detection_e
         video_buffer.clear();
         // log the start of recording
         log_event("INFO", "recording_started", "event recording started");
-        std::cout << "Starting recording." << std::endl;
         this->recording = true;
     }
 }
@@ -570,18 +607,14 @@ void EventRecorder::handle_effector_action(std::shared_ptr<Event> effector_event
 
 // Override stop method to ensure all resources are cleaned up
 void EventRecorder::stop() {
-    if (running) {
-        if (this->recording) {
-            this->_create_outputs_from_filebuffers();
-            this->_clear_buffers();
-            this->recording = false;
-        }
-        this->running = false;
-    }
+    // Join the recording thread first: finalizing while it still writes to
+    // the same buffers would race.
+    this->running = false;
     if (recording_thread.joinable()) {
         recording_thread.join();
     }
+    if (this->recording) {
+        this->_finish_recording();
+    }
     this->_clear_buffers();
-    // log
-    std::cout << "EventRecorder stopped." << std::endl;
 }

@@ -15,7 +15,7 @@ std::set<EventType> Effector::listening_to() {
 void Effector::start() {}
 void Effector::stop() {}
 
-void Effector::set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> eq) {
+void Effector::set_event_queue(std::shared_ptr<EventQueue> eq) {
     event_queue = eq;
 }
 

@@ -131,7 +131,7 @@ TEST_CASE("MotionDetector - Respects max delay threshold") {
 
 TEST_CASE("MotionDetector - Integration test with event queue") {
     auto store = setup_image_store();
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     
     MotionDetector detector(store, 20, 3, 3, 50, 0, std::chrono::seconds(5));
     detector.set_event_queue(event_queue);

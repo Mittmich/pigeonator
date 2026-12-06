@@ -8,6 +8,7 @@
 #include <vector>
 #include <memory>
 #include <deque>
+#include <atomic>
 
 #pragma once
 
@@ -23,20 +24,20 @@ public:
     std::set<EventType> listening_to() override;
     void start() override;
     void stop() override;
-    void set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) override;
+    void set_event_queue(std::shared_ptr<EventQueue> event_queue) override;
     void notify(std::shared_ptr<Event> event) override;
     virtual std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) = 0;
 
 protected:
-    std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_write_queue;
+    std::shared_ptr<EventQueue> event_write_queue;
     std::set<EventType> listening_events;
     std::shared_ptr<ImageStore> image_store;
     void _start();
     std::thread queue_thread;
-    bool running = false;
+    std::atomic<bool> running{false};
     bool queue_registered = false;
     void poll_read_queue();
-    std::queue<std::shared_ptr<FrameEvent>> event_read_queue;
+    FrameQueue event_read_queue;
 };
 
 // create subclass of Detector for motion detection
@@ -233,6 +234,7 @@ private:
     
     // Helper methods
     void update_frame_history(std::shared_ptr<FrameEvent> frame_event);
-    void process_accumulated_frames();
+    std::vector<Detection> process_accumulated_frames(
+        const std::map<std::string, std::string>& activation_meta);
     void reset_motion_state();
 };

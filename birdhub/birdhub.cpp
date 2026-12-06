@@ -38,11 +38,20 @@ static std::unique_ptr<CameraCapture> make_camera(const std::string& device) {
     }
 }
 
+// Frames kept in memory (same default as the Python version). Must cover the
+// recorder look-back plus how far detectors and the recorder lag behind.
+constexpr int kDefaultImageStoreFrames = 500;
+// Frames written before the first detection of an event (Python: 20).
+constexpr int kLookBackFrames = 20;
+
 int main(int argc, char** argv) {
     VideoEventManager::setup_signal_handlers();
 
     CLI::App app{"Pigeonator - bird detection and deterrence system"};
     app.require_subcommand(1);
+    int image_store_frames = kDefaultImageStoreFrames;
+    app.add_option("--buffer_frames", image_store_frames,
+                   "Number of frames kept in memory")->default_val(kDefaultImageStoreFrames);
 
     // ─── record ────────────────────────────────────────────────────────────
     auto* rec = app.add_subcommand("record", "Recording commands");
@@ -67,13 +76,14 @@ int main(int argc, char** argv) {
 
     // record birds
     std::string birds_device, birds_outdir, birds_model;
-    int birds_fps = 10, birds_slack = 100;
+    int birds_fps = 10, birds_slack = 100, birds_min_detections = 20;
     auto* birds_cmd = rec->add_subcommand("birds", "Record triggered by bird detection");
     birds_cmd->add_option("device", birds_device, "Camera device index or path")->required();
     birds_cmd->add_option("outputdir", birds_outdir, "Output directory")->required();
     birds_cmd->add_option("--fps", birds_fps)->default_val(10);
     birds_cmd->add_option("--slack", birds_slack, "Post-event slack frames")->default_val(100);
     birds_cmd->add_option("--model", birds_model, "Path to ONNX model")->default_val("weights/bh_v1.onnx");
+    birds_cmd->add_option("--minimum_detections", birds_min_detections, "Min detections for consensus")->default_val(20);
 
     // ─── deter ─────────────────────────────────────────────────────────────
     std::string deter_device, deter_outdir;
@@ -105,11 +115,11 @@ int main(int argc, char** argv) {
     // ─── handle: record continuous ─────────────────────────────────────────
     if (*cont_cmd) {
         auto camera = make_camera(cont_device);
-        auto image_store = std::make_shared<ImageStore>(5000);
+        auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
         auto recorder = std::make_shared<ContinuousRecorder>(
             std::set<EventType>({EventType::NEW_FRAME}),
-            image_store, cont_outdir
+            image_store, cont_outdir, cv::Size(), cont_fps
         );
         auto manager = VideoEventManager(stream);
         manager.add_subscriber(recorder);
@@ -120,14 +130,14 @@ int main(int argc, char** argv) {
     // ─── handle: record motion ─────────────────────────────────────────────
     if (*mot_cmd) {
         auto camera = make_camera(mot_device);
-        auto image_store = std::make_shared<ImageStore>(5000);
+        auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
         auto motion_detector = std::make_shared<MotionDetector>(
             image_store, 20, 21, 5, 1000, 1, std::chrono::seconds(5)
         );
         auto recorder = std::make_shared<EventRecorder>(
             std::set<EventType>({EventType::NEW_FRAME, EventType::DETECTION}),
-            image_store, mot_outdir, mot_slack, mot_fps, mot_slack
+            image_store, mot_outdir, mot_slack, mot_fps, kLookBackFrames
         );
         auto manager = VideoEventManager(stream);
         manager.add_subscriber(motion_detector);
@@ -139,7 +149,7 @@ int main(int argc, char** argv) {
     // ─── handle: record birds ──────────────────────────────────────────────
     if (*birds_cmd) {
         auto camera = make_camera(birds_device);
-        auto image_store = std::make_shared<ImageStore>(5000);
+        auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
         auto motion_detector = std::make_shared<MotionDetector>(
             image_store, 20, 21, 5, 1000, 1, std::chrono::seconds(2)
@@ -147,12 +157,15 @@ int main(int argc, char** argv) {
         auto bird_detector = std::make_shared<BirdDetectorYolov5>(
             image_store, birds_model
         );
+        auto sequence_detector = std::make_shared<SingleClassSequenceDetector>(
+            bird_detector, image_store, birds_min_detections
+        );
         auto combined = std::make_shared<MotionActivatedDetector>(
-            motion_detector, bird_detector, image_store
+            motion_detector, sequence_detector, image_store, birds_slack
         );
         auto recorder = std::make_shared<EventRecorder>(
             std::set<EventType>({EventType::NEW_FRAME, EventType::DETECTION}),
-            image_store, birds_outdir, birds_slack, birds_fps, birds_slack
+            image_store, birds_outdir, birds_slack, birds_fps, kLookBackFrames
         );
         auto manager = VideoEventManager(stream);
         manager.add_subscriber(combined);
@@ -165,7 +178,7 @@ int main(int argc, char** argv) {
     if (*deter_cmd) {
         auto target_classes = parse_classes(deter_target_classes);
         auto camera = make_camera(deter_device);
-        auto image_store = std::make_shared<ImageStore>(5000);
+        auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
 
         auto motion_detector = std::make_shared<MotionDetector>(
@@ -175,8 +188,14 @@ int main(int argc, char** argv) {
             image_store, deter_model, cv::Size(640, 640), 0.6f, 0.45f,
             std::chrono::seconds(2), deter_motion_th_area
         );
+        // Same chain as the Python MotionActivatedSingleClassDetector: YOLO
+        // only runs while there is motion (plus slack frames), and a class is
+        // reported only after a track reaches minimum_detections.
+        auto sequence_detector = std::make_shared<SingleClassSequenceDetector>(
+            bird_detector, image_store, deter_min_detections
+        );
         auto combined = std::make_shared<MotionActivatedDetector>(
-            motion_detector, bird_detector, image_store, deter_motion_th_area
+            motion_detector, sequence_detector, image_store, deter_slack
         );
 
         std::shared_ptr<Effector> effector;
@@ -200,7 +219,7 @@ int main(int argc, char** argv) {
         if (deter_record) {
             auto recorder = std::make_shared<EventRecorder>(
                 std::set<EventType>({EventType::NEW_FRAME, EventType::DETECTION, EventType::EFFECTOR_ACTION}),
-                image_store, deter_outdir, deter_slack, deter_fps, deter_slack
+                image_store, deter_outdir, deter_slack, deter_fps, kLookBackFrames
             );
             manager.add_subscriber(recorder);
         }

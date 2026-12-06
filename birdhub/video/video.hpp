@@ -13,6 +13,7 @@
 #include <opencv2/opencv.hpp>
 #include <vector>
 #include <thread>
+#include <atomic>
 #include "events.hpp"
 #include "mm.hpp"
 
@@ -39,20 +40,21 @@ public:
 // V4l2CameraCapture class
 class V4l2CameraCapture : public CameraCapture {
 public:
-    V4l2CameraCapture(const char* device, int width, int height, uint32_t pixel_format, bool non_blocking);
+    V4l2CameraCapture(std::string device, int width, int height, uint32_t pixel_format, bool non_blocking = false);
     ~V4l2CameraCapture();
     void startStreaming() override;
     void stopStreaming() override;
     cv::Mat getNextFrame() override;
 
 private:
-    const char* device_;
+    std::string device_;
     int width_;
     int height_;
     uint32_t pixel_format_;
     int fd_;
     bool non_blocking_;
     std::vector<void*> buffers_;
+    std::vector<size_t> buffer_lengths_;
     bool started = false;
     bool openDevice();
     bool initDevice();
@@ -94,7 +96,7 @@ public:
         bool write_timestamps = true);
     // registering the frame queue needs to be separte from the constructor because
     // the evenemanager needs to attach it to the stream
-    virtual void register_frame_queue(std::shared_ptr<std::queue<std::shared_ptr<FrameEvent>>> frame_queue);
+    virtual void register_frame_queue(std::shared_ptr<FrameQueue> frame_queue);
     virtual void start();
     virtual void stop();
 
@@ -103,10 +105,10 @@ protected:
     std::shared_ptr<ImageStore> image_store;
     bool write_timestamps;
     CameraCapture *cam_capture;
-    std::shared_ptr<std::queue<std::shared_ptr<FrameEvent>>> frame_queue;
+    std::shared_ptr<FrameQueue> frame_queue;
     void _start();
     std::thread queue_thread;
-    bool running = false;
+    std::atomic<bool> running{false};
     bool queue_registered = false;
 };
 

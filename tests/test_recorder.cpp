@@ -83,7 +83,7 @@ TEST_CASE("Recorder requires event queue to be set before starting") {
 TEST_CASE("Recorder can be started and stopped with event queue") {
     std::set<EventType> events = {EventType::NEW_FRAME};
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     MockRecorder recorder(events, image_store, temp_dir);
@@ -102,7 +102,7 @@ TEST_CASE("Recorder can be started and stopped with event queue") {
 TEST_CASE("Recorder only accepts events it's listening to") {
     std::set<EventType> events = {EventType::NEW_FRAME}; // Only listening to NEW_FRAME
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     MockRecorder recorder(events, image_store, temp_dir);
@@ -131,7 +131,7 @@ TEST_CASE("Recorder only accepts events it's listening to") {
 TEST_CASE("Recorder processes events in queue") {
     std::set<EventType> events = {EventType::NEW_FRAME, EventType::DETECTION, EventType::EFFECTOR_ACTION};
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     MockRecorder recorder(events, image_store, temp_dir);
@@ -174,7 +174,7 @@ TEST_CASE("ContinuousRecorder constructor initializes correctly") {
 TEST_CASE("ContinuousRecorder handles new frame events") {
     std::set<EventType> events = {EventType::NEW_FRAME};
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     ContinuousRecorder recorder(events, image_store, temp_dir);
@@ -203,7 +203,7 @@ TEST_CASE("ContinuousRecorder handles new frame events") {
 TEST_CASE("ContinuousRecorder handles missing frames gracefully") {
     std::set<EventType> events = {EventType::NEW_FRAME};
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     ContinuousRecorder recorder(events, image_store, temp_dir);
@@ -228,7 +228,7 @@ TEST_CASE("ContinuousRecorder handles missing frames gracefully") {
 TEST_CASE("ContinuousRecorder ignores detection and effector events") {
     std::set<EventType> events = {EventType::NEW_FRAME, EventType::DETECTION, EventType::EFFECTOR_ACTION};
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     ContinuousRecorder recorder(events, image_store, temp_dir);
@@ -255,7 +255,7 @@ TEST_CASE("ContinuousRecorder ignores detection and effector events") {
 TEST_CASE("Recorder destructor stops running recorder") {
     std::set<EventType> events = {EventType::NEW_FRAME};
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     {
@@ -274,7 +274,7 @@ TEST_CASE("Recorder destructor stops running recorder") {
 TEST_CASE("Recorder creates video file when started") {
     std::set<EventType> events = {EventType::NEW_FRAME};
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     ContinuousRecorder recorder(events, image_store, temp_dir);
@@ -311,7 +311,7 @@ TEST_CASE("Recorder creates video file when started") {
 TEST_CASE("Recorder creates video file in specified directory") {
     std::set<EventType> events = {EventType::NEW_FRAME};
     auto image_store = std::make_shared<ImageStore>(10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     std::string temp_dir = create_temp_directory();
     
     ContinuousRecorder recorder(events, image_store, temp_dir);
@@ -422,7 +422,7 @@ TEST_CASE("EventRecorder handles new frame updates buffers") {
     std::string temp_dir = create_temp_directory();
     
     TestableEventRecorder recorder(events, image_store, temp_dir, 10, 30, 3);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     
     // Setup test images
@@ -460,7 +460,7 @@ TEST_CASE("EventRecorder starts recording on detection event") {
     std::string temp_dir = create_temp_directory();
     
     TestableEventRecorder recorder(events, image_store, temp_dir, 5, 30, 2);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     
     // Setup test images for look-back frames
@@ -491,7 +491,7 @@ TEST_CASE("EventRecorder handles effector action events") {
     std::string temp_dir = create_temp_directory();
     
     TestableEventRecorder recorder(events, image_store, temp_dir);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     
     // Create effector action event
@@ -515,7 +515,7 @@ TEST_CASE("EventRecorder handles missing image in store gracefully") {
     std::string temp_dir = create_temp_directory();
     
     TestableEventRecorder recorder(events, image_store, temp_dir);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     
     // Create frame event for timestamp that doesn't exist in image store
@@ -538,7 +538,7 @@ TEST_CASE("EventRecorder buffer size limits are respected") {
     
     // Create recorder with small buffer size for testing
     TestableEventRecorder recorder(events, image_store, temp_dir, 5, 30, 2);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     
     Timestamp base_time = test_now();
@@ -565,7 +565,7 @@ TEST_CASE("EventRecorder creates detections video file when recording") {
     std::string temp_dir = create_temp_directory();
     
     TestableEventRecorder recorder(events, image_store, temp_dir, 3, 30, 2); // Small detection buffer
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     
     Timestamp base_time = test_now();
@@ -622,7 +622,7 @@ TEST_CASE("EventRecorder full integration test with notify interface") {
     std::string temp_dir = create_temp_directory();
     
     EventRecorder recorder(events, image_store, temp_dir, 3, 30, 2);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     
     Timestamp base_time = test_now();
@@ -681,7 +681,7 @@ TEST_CASE("EventRecorder notify interface filtering") {
     std::string temp_dir = create_temp_directory();
     
     EventRecorder recorder(events, image_store, temp_dir);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     
     Timestamp timestamp = test_now();
@@ -716,7 +716,7 @@ TEST_CASE("EventRecorder writes correct number of frames to detections video") {
     std::string temp_dir = create_temp_directory();
     
     EventRecorder recorder(events, image_store, temp_dir, 10, 30, 10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
 
     Timestamp base_time = test_now();
@@ -789,7 +789,7 @@ TEST_CASE("EventRecorder writes correct number of frames to detections video (al
     std::string temp_dir = create_temp_directory();
     
     EventRecorder recorder(events, image_store, temp_dir, 10, 30, 10);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
 
     Timestamp base_time = test_now();
@@ -861,7 +861,7 @@ TEST_CASE("EventRecorder writes detection buffer with optional track_uuid column
     auto image_store = std::make_shared<ImageStore>(10);
     std::string temp_dir = create_temp_directory();
     EventRecorder recorder(events, image_store, temp_dir, 3, 30, 1);
-    auto event_queue = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto event_queue = std::make_shared<EventQueue>();
     recorder.set_event_queue(event_queue);
     recorder.start();
     // Create a mock detection with a track uuid

@@ -65,7 +65,7 @@ std::set<EventType> EventDispatcher::listening_to() {
     return {EventType::DETECTION, EventType::RECORDING_STOPPED};
 }
 
-void EventDispatcher::set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> eq) {
+void EventDispatcher::set_event_queue(std::shared_ptr<EventQueue> eq) {
     event_queue = eq;
 }
 

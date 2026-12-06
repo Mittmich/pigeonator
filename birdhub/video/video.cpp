@@ -4,10 +4,12 @@
 
 #include "video.hpp"
 #include "logger.hpp"
+#include <cerrno>
+#include <cstring>
 
 #ifdef __linux__
-V4l2CameraCapture::V4l2CameraCapture(const char* device, int width, int height, uint32_t pixel_format, bool non_blocking = false)
-    : device_(device), width_(width), height_(height), pixel_format_(pixel_format), fd_(-1), non_blocking_(non_blocking) {}
+V4l2CameraCapture::V4l2CameraCapture(std::string device, int width, int height, uint32_t pixel_format, bool non_blocking)
+    : device_(std::move(device)), width_(width), height_(height), pixel_format_(pixel_format), fd_(-1), non_blocking_(non_blocking) {}
 
 void V4l2CameraCapture::startStreaming() {
     if (!openDevice()) {
@@ -69,7 +71,7 @@ cv::Mat V4l2CameraCapture::getNextFrame() {
 
 bool V4l2CameraCapture::openDevice() {
     // Open the camera device with or without non-blocking mode
-    fd_ = open(device_, O_RDWR | (non_blocking_ ? O_NONBLOCK : 0));
+    fd_ = open(device_.c_str(), O_RDWR | (non_blocking_ ? O_NONBLOCK : 0));
     if (fd_ == -1) {
         std::cerr << "Failed to open device" << std::endl;
         return false;
@@ -91,7 +93,7 @@ bool V4l2CameraCapture::initDevice() {
     fmt.fmt.pix.width = width_;
     fmt.fmt.pix.height = height_;
     fmt.fmt.pix.pixelformat = pixel_format_;
-    fmt.fmt.pix.field = V4L2_FIELD_INTERLACED;
+    fmt.fmt.pix.field = V4L2_FIELD_ANY;
 
     if (ioctl(fd_, VIDIOC_S_FMT, &fmt) == -1) {
         std::cerr << "Failed to set format. Details: " << strerror(errno) << std::endl;
@@ -109,7 +111,8 @@ bool V4l2CameraCapture::initDevice() {
     }
 
     // Map buffers
-    buffers_.resize(req.count);
+    buffers_.assign(req.count, MAP_FAILED);
+    buffer_lengths_.assign(req.count, 0);
     for (unsigned int i = 0; i < req.count; ++i) {
         v4l2_buffer buf = {0};
         buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -120,6 +123,11 @@ bool V4l2CameraCapture::initDevice() {
             return false;
         }
         buffers_[i] = mmap(NULL, buf.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, buf.m.offset);
+        if (buffers_[i] == MAP_FAILED) {
+            std::cerr << "Failed to map buffer: " << strerror(errno) << std::endl;
+            return false;
+        }
+        buffer_lengths_[i] = buf.length;
     }
 
     // Queue the buffers
@@ -130,8 +138,7 @@ bool V4l2CameraCapture::initDevice() {
         buf.index = i;
         if (ioctl(fd_, VIDIOC_QBUF, &buf) == -1) {
             std::cerr << "Failed to queue buffer" << std::endl;
-            close(fd_);
-            return 1;
+            return false;
         }
     }
 
@@ -146,6 +153,9 @@ bool V4l2CameraCapture::initDevice() {
 }
 
 void V4l2CameraCapture::stopStreaming() {
+    if (!started || fd_ == -1) {
+        return;
+    }
     v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     if (ioctl(fd_, VIDIOC_STREAMOFF, &type) == -1) {
         std::cerr << "Failed to stop streaming" << std::endl;
@@ -155,11 +165,16 @@ void V4l2CameraCapture::stopStreaming() {
 
 void V4l2CameraCapture::cleanup() {
     // Unmap buffers
-    for (auto& buffer : buffers_) {
-        munmap(buffer, width_ * height_ * 2);  // 2 bytes per pixel for YUYV (adjust for other formats if necessary)
+    for (size_t i = 0; i < buffers_.size(); ++i) {
+        if (buffers_[i] != MAP_FAILED) {
+            munmap(buffers_[i], buffer_lengths_[i]);
+        }
     }
+    buffers_.clear();
+    buffer_lengths_.clear();
     if (fd_ != -1) {
         close(fd_);
+        fd_ = -1;
     }
 }
 #endif // __linux__
@@ -213,7 +228,7 @@ Stream::Stream(std::shared_ptr<ImageStore> image_store, CameraCapture *cam_captu
     : image_store(image_store), cam_capture(cam_capture), write_timestamps(write_timestamps) {
 }
 
-void Stream::register_frame_queue(std::shared_ptr<std::queue<std::shared_ptr<FrameEvent>>> frame_queue) {
+void Stream::register_frame_queue(std::shared_ptr<FrameQueue> frame_queue) {
     this->frame_queue = frame_queue;
     this->queue_registered = true;
 }

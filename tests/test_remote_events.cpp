@@ -71,7 +71,7 @@ TEST_CASE("EventDispatcher: ignores NEW_FRAME events") {
 
 TEST_CASE("EventDispatcher: set_event_queue does not throw") {
     EventDispatcher dispatcher("http://localhost:1");
-    auto q = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+    auto q = std::make_shared<EventQueue>();
     dispatcher.set_event_queue(q);
     // Nothing to assert — interface satisfied
 }

@@ -52,7 +52,7 @@ public:
     }
     void start() override {}
     void stop() override {}
-    void set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> eq) override {
+    void set_event_queue(std::shared_ptr<EventQueue> eq) override {
         (void)eq;
     }
     void notify(std::shared_ptr<Event> event) override {

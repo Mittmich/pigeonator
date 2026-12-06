@@ -12,6 +12,7 @@
 #include <fstream>
 #include <vector>
 #include <string>
+#include <atomic>
 
 #ifndef BIRDHUB_RECORDING_HPP
 #define BIRDHUB_RECORDING_HPP
@@ -22,24 +23,30 @@ public:
         std::set<EventType> listening_events,
         std::shared_ptr<ImageStore> image_store,
     const std::string& output_directory = ".",
-    cv::Size frame_size = cv::Size(1280, 720)
+    cv::Size frame_size = cv::Size(),
+    int fps = 10
     );
     ~Recorder();
     std::set<EventType> listening_to() override;
     void start() override;
     void stop() override;
-    void set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) override;
+    void set_event_queue(std::shared_ptr<EventQueue> event_queue) override;
     void notify(std::shared_ptr<Event> event) override;
 protected:
     std::set<EventType> listening_events;
-    // add video frame size
-    cv::Size frame_size = cv::Size(1280, 720); // default size
+    // Size of the written video. An empty size means "use the size of the
+    // first frame"; VideoWriter silently drops frames of any other size.
+    cv::Size frame_size;
     int fps = 10;
+    // Returns the frame in frame_size (fixing frame_size on first use).
+    cv::Mat fit_to_frame_size(const cv::Mat& frame);
+    // Unique (millisecond) suffix for output file names.
+    static std::string file_stamp();
     std::string output_directory;
     std::shared_ptr<ImageStore> image_store;
-    std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue;
+    std::shared_ptr<EventQueue> event_queue;
     std::thread recording_thread;
-    bool running = false;
+    std::atomic<bool> running{false};
     bool queue_registered = false;
     void _start();
     // define pure virtual functions for handling events
@@ -49,8 +56,7 @@ protected:
     void poll_read_queue();
     // video writer for recording
     cv::VideoWriter video_writer;
-    std::queue<std::shared_ptr<Event>> event_read_queue;
-    std::mutex queue_mutex; // Protect access to event_read_queue
+    EventQueue event_read_queue;
 };
 
 // Add continuous recorder class that records video continuously, ignores all events except new_frame and adds it to the video
@@ -60,9 +66,11 @@ public:
         std::set<EventType> listening_events,
         std::shared_ptr<ImageStore> image_store,
     const std::string& output_directory = ".",
-    cv::Size frame_size = cv::Size(1280, 720)
+    cv::Size frame_size = cv::Size(),
+    int fps = 10
     );
     ~ContinuousRecorder();
+    void start() override;
 protected:
     void handle_new_frame(std::shared_ptr<FrameEvent> frame_event);
     void handle_detection(std::shared_ptr<DetectionEvent> detection_event);
@@ -78,7 +86,7 @@ public:
         int slack = 100,
         int fps = 30,
     int look_back_frames = 3,
-    cv::Size frame_size = cv::Size(1280, 720)
+    cv::Size frame_size = cv::Size()
     );
     ~EventRecorder();
     void stop() override;
@@ -98,8 +106,9 @@ protected:
     FrameEvent create_detection_frame(std::shared_ptr<DetectionEvent> detection_event, Timestamp frame_timestamp);
     void _add_activation_overlay(FrameEvent detection_frame, std::shared_ptr<Event> activation, const std::vector<Timestamp>& write_timestamps);
     // Additional parameters for event recording
+    void _finish_recording();
+    void _remove_filebuffers();
     int slack; // Number of frames wait until stop recording
-    int fps; // frames per second for the video
     int look_back_frames; // number of frames to look back for event recording
     int _stop_recording_in = 0;
     bool recording = false; // Flag to indicate if recording is in progress
