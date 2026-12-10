@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
     birds_cmd->add_option("outputdir", birds_outdir, "Output directory")->required();
     birds_cmd->add_option("--fps", birds_fps)->default_val(10);
     birds_cmd->add_option("--slack", birds_slack, "Post-event slack frames")->default_val(100);
-    birds_cmd->add_option("--model", birds_model, "Path to ONNX model")->default_val("weights/bh_v4_320.onnx");
+    birds_cmd->add_option("--model", birds_model, "Path to ONNX model")->default_val("weights/bh_v5_320n.onnx");
     birds_cmd->add_option("--minimum_detections", birds_min_detections, "Min detections for consensus")->default_val(20);
 
     // ─── deter ─────────────────────────────────────────────────────────────
@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
     deter_cmd->add_option("--target_classes", deter_target_classes, "Comma-separated target classes")->default_val("Pigeon,Crow");
     deter_cmd->add_option("--fps", deter_fps)->default_val(10);
     deter_cmd->add_option("--slack", deter_slack, "Post-event slack frames")->default_val(100);
-    deter_cmd->add_option("--model", deter_model, "Path to ONNX model")->default_val("weights/bh_v4_320.onnx");
+    deter_cmd->add_option("--model", deter_model, "Path to ONNX model")->default_val("weights/bh_v5_320n.onnx");
     deter_cmd->add_option("--effector", deter_effector, "Effector type: mock or sound")->default_val("mock");
     deter_cmd->add_option("--sound_path", deter_sound_path, "Sound file for SoundEffector")->default_val("sounds/crow_1.mp3");
     deter_cmd->add_option("--sound_volume", deter_sound_volume, "Speaker volume in percent (ALSA Master)")->default_val(90);
