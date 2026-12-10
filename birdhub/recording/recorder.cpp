@@ -10,6 +10,17 @@
 #include <map>
 
 
+// Opens writer for a finished video: H.264, which browsers play, where the
+// OpenCV build can encode it (FFmpeg with libx264, or AVFoundation on macOS),
+// otherwise MPEG-4 Part 2.
+static bool open_output_writer(cv::VideoWriter& writer, const std::string& path, int fps, cv::Size size) {
+    if (writer.open(path, cv::VideoWriter::fourcc('a', 'v', 'c', '1'), fps, size, true)) {
+        return true;
+    }
+    log_event("WARNING", "h264_unavailable", "writing MPEG-4 Part 2, which browsers do not play: " + path);
+    return writer.open(path, cv::VideoWriter::fourcc('m', 'p', '4', 'v'), fps, size, true);
+}
+
 Recorder::Recorder(
     std::set<EventType> listening_events,
     std::shared_ptr<ImageStore> image_store,
@@ -159,8 +170,7 @@ void ContinuousRecorder::handle_new_frame(std::shared_ptr<FrameEvent> frame_even
     if (!video_writer.isOpened()) {
         std::string filename = "recording_" + file_stamp() + ".mp4";
         std::filesystem::path full_path = std::filesystem::path(output_directory) / filename;
-        video_writer.open(full_path.string(), cv::VideoWriter::fourcc('m', 'p', '4', 'v'), this->fps, this->frame_size, true);
-        if (!video_writer.isOpened()) {
+        if (!open_output_writer(video_writer, full_path.string(), this->fps, this->frame_size)) {
             throw std::runtime_error("Could not open video writer.");
         }
     }
@@ -355,9 +365,11 @@ cv::Scalar color_for_uuid(const std::string& uuid) {
 
 void draw_activation(cv::Mat& frame, const std::string& text) {
     const int font = cv::FONT_HERSHEY_DUPLEX;
-    const double scale = 7.0;
     const int thickness = 2;
     int baseline = 0;
+    // as large as fits in 90% of the frame width, at most 7x
+    const cv::Size unit_size = cv::getTextSize(text, font, 1.0, thickness, &baseline);
+    const double scale = std::min(7.0, 0.9 * frame.cols / std::max(1, unit_size.width));
     cv::Size text_size = cv::getTextSize(text, font, scale, thickness, &baseline);
     cv::Point origin((frame.cols - text_size.width) / 2, (frame.rows + text_size.height) / 2);
     cv::putText(frame, text, origin, font, scale, cv::Scalar(0, 0, 255), thickness);
@@ -398,9 +410,7 @@ void EventRecorder::_create_outputs_from_filebuffers() {
 
     cv::VideoWriter detection_writer;
     detection_output_path = std::filesystem::path(output_directory) / ("detections_" + file_stamp() + ".mp4");
-    detection_writer.open(detection_output_path.string(),
-                          cv::VideoWriter::fourcc('m', 'p', '4', 'v'), this->fps, this->frame_size, true);
-    if (!detection_writer.isOpened()) {
+    if (!open_output_writer(detection_writer, detection_output_path.string(), this->fps, this->frame_size)) {
         throw std::runtime_error("Could not open detection video writer.");
     }
 

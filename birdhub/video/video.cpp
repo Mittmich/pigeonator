@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <algorithm>
+#include <cmath>
 
 #ifdef __linux__
 // pixfmt codes are the V4L2 FourCCs
@@ -324,8 +325,22 @@ void Stream::_start() {
     }
 }
 
+cv::Mat fit_within(const cv::Mat& frame, const cv::Size& max_size) {
+    if (max_size.empty() || (frame.cols <= max_size.width && frame.rows <= max_size.height)) {
+        return frame;
+    }
+    const double scale = std::min(static_cast<double>(max_size.width) / frame.cols,
+                                  static_cast<double>(max_size.height) / frame.rows);
+    const cv::Size size(std::max(1, static_cast<int>(std::lround(frame.cols * scale))),
+                        std::max(1, static_cast<int>(std::lround(frame.rows * scale))));
+    cv::Mat resized;
+    // INTER_AREA averages the pixels it drops: no aliasing when shrinking
+    cv::resize(frame, resized, size, 0, 0, cv::INTER_AREA);
+    return resized;
+}
+
 void Stream::enque_frame_token() {
-    cv::Mat frame = cam_capture->getNextFrame();
+    cv::Mat frame = fit_within(cam_capture->getNextFrame(), max_frame_size);
     if (frame.empty()) {
         return;
     }

@@ -27,6 +27,10 @@
 #include <poll.h>
 #endif
 
+// Scales frame down, keeping its aspect ratio, so that it fits within
+// max_size; frames that already fit (or an empty max_size) are returned as is.
+cv::Mat fit_within(const cv::Mat& frame, const cv::Size& max_size);
+
 class CameraCapture {
 public:
     // Destructor
@@ -111,6 +115,9 @@ public:
     // registering the frame queue needs to be separte from the constructor because
     // the evenemanager needs to attach it to the stream
     virtual void register_frame_queue(std::shared_ptr<FrameQueue> frame_queue);
+    // Frames larger than this are scaled down (see fit_within) before they
+    // are stored, so nothing downstream handles more pixels than it needs.
+    void set_max_frame_size(cv::Size size) { max_frame_size = size; }
     virtual void start();
     virtual void stop();
 
@@ -124,6 +131,7 @@ protected:
     std::thread queue_thread;
     std::atomic<bool> running{false};
     bool queue_registered = false;
+    cv::Size max_frame_size;
 };
 
 #endif

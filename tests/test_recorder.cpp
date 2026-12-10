@@ -772,6 +772,12 @@ TEST_CASE("EventRecorder writes correct number of frames to detections video") {
     CHECK(found_video_file == true);
     cv::VideoCapture cap(video_file);
     CHECK(cap.isOpened());
+    // H.264, so browsers can play the upload
+    const int fourcc = static_cast<int>(cap.get(cv::CAP_PROP_FOURCC));
+    const std::string codec{static_cast<char>(fourcc & 0xFF), static_cast<char>((fourcc >> 8) & 0xFF),
+                            static_cast<char>((fourcc >> 16) & 0xFF), static_cast<char>((fourcc >> 24) & 0xFF)};
+    INFO("codec: " << codec);
+    CHECK((codec == "avc1" || codec == "h264" || codec == "H264"));
     std::vector<cv::Mat> video_frames;
     cv::Mat frame;
     while (cap.read(frame)) {

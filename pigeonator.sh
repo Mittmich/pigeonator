@@ -32,6 +32,13 @@ PGN_OUTPUT_DIR="${PGN_OUTPUT_DIR:-$PGN_DIR/recordings}"
 PGN_SOUND="${PGN_SOUND:-sounds/knocking_1.mp3}"
 PGN_ALSA_CARD="${PGN_ALSA_CARD:-2}"
 PGN_BH_SERVER="${PGN_BH_SERVER:-https://birdhub.vimi.run/api}"
+# Frame size: the detector works on 320x320, so more pixels only cost memory
+# and CPU. libcamera scales in the ISP, so asking for it is free.
+PGN_WIDTH="${PGN_WIDTH:-640}"
+PGN_HEIGHT="${PGN_HEIGHT:-480}"
+# Smallest moving area (pixels) that counts as motion, and smallest bird box;
+# 1000 at 640x480 is the share of the frame 3000 was at 1280x720.
+PGN_MOTION_AREA="${PGN_MOTION_AREA:-1000}"
 # Which twilight counts as day for sunwait: daylight (sunrise to sunset),
 # civil, nautical or astronomical.
 PGN_TWILIGHT="${PGN_TWILIGHT:-civil}"
@@ -61,13 +68,13 @@ start() {
     fi
 
     # The camera module is driven by libcamera; libcamerify lets pgn use it as
-    # a V4L2 device. 1280x720 is what the Python version recorded.
+    # a V4L2 device.
     nohup setsid libcamerify ./build/pgn deter \
-        --width 1280 --height 720 \
+        --width "$PGN_WIDTH" --height "$PGN_HEIGHT" \
         --slack 200 \
         --effector sound --sound_path "$PGN_SOUND" --alsa_card "$PGN_ALSA_CARD" \
         --minimum_detections 5 \
-        --motion_th_area 3000 \
+        --motion_th_area "$PGN_MOTION_AREA" \
         "${server_args[@]}" \
         "$PGN_DEVICE" "$PGN_OUTPUT_DIR" >>"$LOG_FILE" 2>&1 </dev/null &
     echo $! >"$PID_FILE"

@@ -9,31 +9,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <spawn.h>
-#include <sys/wait.h>
 
 using json = nlohmann::json;
-
-extern char** environ;
-
-// Run a program with an argument list (no shell) and return its exit code,
-// or -1 if it could not be started.
-static int run_and_wait(const std::vector<std::string>& args) {
-    std::vector<char*> argv;
-    for (const auto& arg : args) {
-        argv.push_back(const_cast<char*>(arg.c_str()));
-    }
-    argv.push_back(nullptr);
-    pid_t pid = 0;
-    if (posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ) != 0) {
-        return -1;
-    }
-    int status = 0;
-    if (waitpid(pid, &status, 0) == -1 || !WIFEXITED(status)) {
-        return -1;
-    }
-    return WEXITSTATUS(status);
-}
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -221,26 +198,17 @@ void EventDispatcher::send_detection(std::shared_ptr<DetectionEvent> event) {
 }
 
 void EventDispatcher::send_recording_stopped(std::shared_ptr<RecordingStoppedEvent> event) {
-    std::string original_file = event->get_recording_file();
-    std::string small_file    = original_file + "_small.mp4";
-
-    // Compress with ffmpeg (libx265, 640x320, CRF27), without a shell
-    int ret = run_and_wait({"ffmpeg", "-y", "-loglevel", "error", "-i", original_file,
-                            "-c:v", "libx265", "-s", "640x320", "-crf", "27", "-c:a", "copy", small_file});
-    if (ret != 0) {
-        std::cerr << "[EventDispatcher] ffmpeg compression failed for: " << original_file << "\n";
-        return;
-    }
-
-    std::ifstream f(small_file, std::ios::binary);
+    // The recorder writes small H.264 videos that browsers play: upload as is.
+    const std::string recording_file = event->get_recording_file();
+    std::ifstream f(recording_file, std::ios::binary);
     if (!f.is_open()) {
-        std::cerr << "[EventDispatcher] Could not open compressed file: " << small_file << "\n";
+        std::cerr << "[EventDispatcher] Could not open recording: " << recording_file << "\n";
         return;
     }
     std::string file_bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     f.close();
 
-    std::string filename = std::filesystem::path(original_file).filename().string();
+    std::string filename = std::filesystem::path(recording_file).filename().string();
 
     httplib::MultipartFormDataItems items = {
         {"recording_timestamp",     timestamp_to_iso8601(event->get_recording_start()), "", ""},
@@ -258,7 +226,6 @@ void EventDispatcher::send_recording_stopped(std::shared_ptr<RecordingStoppedEve
         }
         return true;
     });
-    std::filesystem::remove(small_file);
     (void)ok;
 }
 
