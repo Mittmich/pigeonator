@@ -82,8 +82,8 @@ int main(int argc, char** argv) {
     app.add_option("--buffer_frames", image_store_frames,
                    "Number of frames kept in memory")->default_val(kDefaultImageStoreFrames);
     CameraOptions camera_options;
-    app.add_option("--width", camera_options.width, "Requested frame width (V4L2 devices)")->default_val(640);
-    app.add_option("--height", camera_options.height, "Requested frame height (V4L2 devices)")->default_val(480);
+    app.add_option("--width", camera_options.width, "Frame width: requested from V4L2 devices; larger frames from any source are scaled down to fit")->default_val(640);
+    app.add_option("--height", camera_options.height, "Frame height: requested from V4L2 devices; larger frames from any source are scaled down to fit")->default_val(480);
     app.add_option("--pixel_format", camera_options.pixel_format,
                    "V4L2 pixel format: auto, mjpeg, yuyv, nv12, yuv420, rgb24, bgr24. "
                    "For a Raspberry Pi camera module run under `libcamerify`.")
@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
     birds_cmd->add_option("outputdir", birds_outdir, "Output directory")->required();
     birds_cmd->add_option("--fps", birds_fps)->default_val(10);
     birds_cmd->add_option("--slack", birds_slack, "Post-event slack frames")->default_val(100);
-    birds_cmd->add_option("--model", birds_model, "Path to ONNX model")->default_val("weights/bh_v4_320.onnx");
+    birds_cmd->add_option("--model", birds_model, "Path to ONNX model")->default_val("weights/bh_v5_320n.onnx");
     birds_cmd->add_option("--minimum_detections", birds_min_detections, "Min detections for consensus")->default_val(20);
 
     // ─── deter ─────────────────────────────────────────────────────────────
@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
     deter_cmd->add_option("--target_classes", deter_target_classes, "Comma-separated target classes")->default_val("Pigeon,Crow");
     deter_cmd->add_option("--fps", deter_fps)->default_val(10);
     deter_cmd->add_option("--slack", deter_slack, "Post-event slack frames")->default_val(100);
-    deter_cmd->add_option("--model", deter_model, "Path to ONNX model")->default_val("weights/bh_v4_320.onnx");
+    deter_cmd->add_option("--model", deter_model, "Path to ONNX model")->default_val("weights/bh_v5_320n.onnx");
     deter_cmd->add_option("--effector", deter_effector, "Effector type: mock or sound")->default_val("mock");
     deter_cmd->add_option("--sound_path", deter_sound_path, "Sound file for SoundEffector")->default_val("sounds/crow_1.mp3");
     deter_cmd->add_option("--sound_volume", deter_sound_volume, "Speaker volume in percent (ALSA Master)")->default_val(90);
@@ -172,6 +172,7 @@ int main(int argc, char** argv) {
         auto camera = make_camera(cont_device, camera_options, cont_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
+        stream.set_max_frame_size({camera_options.width, camera_options.height});
         auto recorder = std::make_shared<ContinuousRecorder>(
             std::set<EventType>({EventType::NEW_FRAME}),
             image_store, cont_outdir, cv::Size(), cont_fps
@@ -187,6 +188,7 @@ int main(int argc, char** argv) {
         auto camera = make_camera(mot_device, camera_options, mot_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
+        stream.set_max_frame_size({camera_options.width, camera_options.height});
         auto motion_detector = std::make_shared<MotionDetector>(
             image_store, 20, 21, 5, 1000, 1, std::chrono::seconds(5)
         );
@@ -206,6 +208,7 @@ int main(int argc, char** argv) {
         auto camera = make_camera(birds_device, camera_options, birds_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
+        stream.set_max_frame_size({camera_options.width, camera_options.height});
         auto motion_detector = std::make_shared<MotionDetector>(
             image_store, 20, 21, 5, 1000, 1, std::chrono::seconds(2)
         );
@@ -253,6 +256,7 @@ int main(int argc, char** argv) {
             auto camera = make_camera(deter_device, camera_options, deter_fps);
             auto image_store = std::make_shared<ImageStore>(image_store_frames);
             auto stream = Stream(image_store, camera.get());
+            stream.set_max_frame_size({camera_options.width, camera_options.height});
 
             auto motion_detector = std::make_shared<MotionDetector>(
                 image_store, 20, 21, 5, deter_motion_th_area, 1, std::chrono::seconds(2)

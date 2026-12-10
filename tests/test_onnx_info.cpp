@@ -40,6 +40,16 @@ TEST_CASE("onnx_input_size reads the input size an ONNX model declares") {
         REQUIRE(size.has_value());
         CHECK(*size == cv::Size(320, 320));
     }
+    SUBCASE("320x320 nano model") {
+        auto size = onnx_input_size("weights/bh_v5_320n.onnx");
+        REQUIRE(size.has_value());
+        CHECK(*size == cv::Size(320, 320));
+    }
+    SUBCASE("256x256 nano model") {
+        auto size = onnx_input_size("weights/bh_v5_256n.onnx");
+        REQUIRE(size.has_value());
+        CHECK(*size == cv::Size(256, 256));
+    }
     SUBCASE("missing file") {
         CHECK_FALSE(onnx_input_size("weights/does_not_exist.onnx").has_value());
     }
@@ -69,16 +79,16 @@ TEST_CASE("BirdDetectorYolov5 takes its input size from the model") {
     }
 }
 
-TEST_CASE("bh_v4_320 finds the pigeon in the sitting-bird video, in FP32 and FP16") {
-    // Frame 20: both bh_v3 (640) and bh_v4_320 score the pigeon above 0.8.
+TEST_CASE("bh_v5_320n finds the pigeon in the sitting-bird video, in FP32 and FP16") {
+    // Frame 20: bh_v3 (640), bh_v4_320 and bh_v5_320n all score the pigeon above 0.8.
     cv::Mat frame = video_frame("tests/test_videos/video_with_single_sitting_bird.mp4", 20);
     REQUIRE_FALSE(frame.empty());
 
     auto store = std::make_shared<ImageStore>(10);
     // the thresholds deter uses
-    BirdDetectorYolov5 fp32(store, "weights/bh_v4_320.onnx", cv::Size(), 0.6f, 0.45f,
+    BirdDetectorYolov5 fp32(store, "weights/bh_v5_320n.onnx", cv::Size(), 0.6f, 0.45f,
                             std::chrono::seconds(5000), 50, false);
-    BirdDetectorYolov5 fp16(store, "weights/bh_v4_320.onnx", cv::Size(), 0.6f, 0.45f,
+    BirdDetectorYolov5 fp16(store, "weights/bh_v5_320n.onnx", cv::Size(), 0.6f, 0.45f,
                             std::chrono::seconds(5000), 50, true);
 
     auto from_fp32 = detect_frame(fp32, store, frame);

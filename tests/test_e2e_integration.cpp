@@ -582,12 +582,6 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
     }
 
     SUBCASE("Recording uploaded to server after detection") {
-        // Skip if ffmpeg is not available
-        if (std::system("which ffmpeg > /dev/null 2>&1") != 0) {
-            MESSAGE("Skipping: ffmpeg not found");
-            return;
-        }
-
         ServerFixture server;
         BirdhubApiClient client(server.url());
 
@@ -642,7 +636,7 @@ TEST_CASE("E2E Integration Test - Detection Pipeline") {
             event_manager.stop();
             if (pipeline_thread.joinable()) pipeline_thread.join();
 
-            // Wait for ffmpeg compression and upload
+            // Wait for the recording to be written and uploaded
             std::this_thread::sleep_for(std::chrono::seconds(8));
 
             int rec_count = client.count_recordings();
