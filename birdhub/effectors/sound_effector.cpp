@@ -102,6 +102,14 @@ void SoundEffector::trigger(const Detection& detection) {
                         ? labels_opt->front()
                         : "unknown";
 
+#ifndef __APPLE__
+    // Again before every sound, as the Python version did: something else
+    // (another program, a PipeWire restart) may have changed the mixer since
+    // start-up. amixer takes a few milliseconds.
+    if (config.set_hardware_volume) {
+        apply_hardware_volume();
+    }
+#endif
     // Started in the background so the event loop is never blocked.
     if (!spawn_detached(player_command())) {
         std::cerr << "[SoundEffector] could not start " << player_command().front() << std::endl;
