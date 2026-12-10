@@ -9,14 +9,16 @@ struct SoundEffectorConfig {
     std::string sound_file;
     // Master volume in percent (Python: sound_volume).
     int volume = 90;
-    // ALSA card whose mixer controls are set on start-up (Python: alsa_card_id).
+    // ALSA card (number or name) whose mixer controls are set on start-up
+    // and before every sound (Python: alsa_card_id).
     std::string alsa_card = "2";
     // ALSA control -> percent. Empty means {"Master": volume, "Channels": 100}.
     std::map<std::string, int> alsa_volume_controls;
     // SDL audio driver for ffplay; pulseaudio routes through PipeWire's
     // PulseAudio layer instead of opening the ALSA device PipeWire holds.
     std::string audio_driver = "pulseaudio";
-    // Set the ALSA mixer when the effector is created (Linux only). Off by
+    // Set the ALSA mixer when the effector is created and before every sound
+    // (Linux only). Off by
     // default so tests never touch the machine's volume; the CLI enables it.
     bool set_hardware_volume = false;
 };
