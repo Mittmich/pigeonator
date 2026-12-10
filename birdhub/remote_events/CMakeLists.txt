@@ -1,5 +1,7 @@
 add_library(RemoteEvents
     remote_events.hpp remote_events.cpp
+    system_stats.hpp system_stats.cpp
+    health_reporter.hpp health_reporter.cpp
 )
 find_package(httplib REQUIRED)
 find_package(nlohmann_json REQUIRED)

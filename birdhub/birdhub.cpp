@@ -6,6 +6,8 @@
 #include "effectors/mock_effector.hpp"
 #include "effectors/sound_effector.hpp"
 #include "remote_events/remote_events.hpp"
+#include "remote_events/health_reporter.hpp"
+#include <unistd.h>
 #include <CLI/CLI.hpp>
 #include <iostream>
 #include <vector>
@@ -55,6 +57,19 @@ static std::unique_ptr<CameraCapture> make_camera(const std::string& device, con
 constexpr int kDefaultImageStoreFrames = 500;
 // Frames written before the first detection of an event (Python: 20).
 constexpr int kLookBackFrames = 20;
+
+// The host name, for the server's health reports.
+static std::string default_device_name() {
+    char name[256] = {};
+    if (gethostname(name, sizeof(name) - 1) != 0 || name[0] == '\0') {
+        return "pigeonator";
+    }
+    return name;
+}
+
+#ifndef PGN_VERSION
+#define PGN_VERSION "unknown"
+#endif
 
 int main(int argc, char** argv) {
     VideoEventManager::setup_signal_handlers();
@@ -123,6 +138,8 @@ int main(int argc, char** argv) {
     bool deter_record = true;
     std::string deter_bh_server, deter_bh_user, deter_bh_password;
     bool deter_bh_verify_ssl = false;
+    std::string deter_device_name = default_device_name();
+    int deter_health_interval = 60;
 
     auto* deter_cmd = app.add_subcommand("deter", "Full deterrence pipeline");
     deter_cmd->add_option("device", deter_device, "Camera device index or path")->required();
@@ -143,6 +160,10 @@ int main(int argc, char** argv) {
     deter_cmd->add_option("--bh_password", deter_bh_password, "HTTP Basic Auth password (or env PGN_BH_PASSWORD)")
         ->envname("PGN_BH_PASSWORD");
     deter_cmd->add_option("--bh_verify_ssl", deter_bh_verify_ssl, "Verify the server's TLS certificate")->default_val(false);
+    deter_cmd->add_option("--device_name", deter_device_name, "Name of this device in the server's health reports")
+        ->default_val(deter_device_name);
+    deter_cmd->add_option("--health_interval", deter_health_interval,
+                          "Seconds between health reports to the server (0: none)")->default_val(60);
 
     CLI11_PARSE(app, argc, argv);
 
@@ -211,61 +232,98 @@ int main(int argc, char** argv) {
 
     // ─── handle: deter ─────────────────────────────────────────────────────
     if (*deter_cmd) {
-        auto target_classes = parse_classes(deter_target_classes);
-        auto camera = make_camera(deter_device, camera_options, deter_fps);
-        auto image_store = std::make_shared<ImageStore>(image_store_frames);
-        auto stream = Stream(image_store, camera.get());
-
-        auto motion_detector = std::make_shared<MotionDetector>(
-            image_store, 20, 21, 5, deter_motion_th_area, 1, std::chrono::seconds(2)
-        );
-        auto bird_detector = std::make_shared<BirdDetectorYolov5>(
-            image_store, deter_model, cv::Size(), 0.6f, 0.45f,
-            std::chrono::seconds(2), deter_motion_th_area, !fp32_inference
-        );
-        // Same chain as the Python MotionActivatedSingleClassDetector: YOLO
-        // only runs while there is motion (plus slack frames), and a class is
-        // reported only after a track reaches minimum_detections.
-        auto sequence_detector = std::make_shared<SingleClassSequenceDetector>(
-            bird_detector, image_store, deter_min_detections
-        );
-        auto combined = std::make_shared<MotionActivatedDetector>(
-            motion_detector, sequence_detector, image_store, deter_slack
-        );
-
-        std::shared_ptr<Effector> effector;
-        if (deter_effector == "sound") {
-            SoundEffectorConfig sound_config;
-            sound_config.sound_file = deter_sound_path;
-            sound_config.volume = deter_sound_volume;
-            sound_config.alsa_card = deter_alsa_card;
-            sound_config.set_hardware_volume = true;
-            effector = std::make_shared<SoundEffector>(target_classes, sound_config);
-        } else {
-            effector = std::make_shared<MockEffector>(target_classes);
+        // Health reports go to the same server as the detections.
+        std::shared_ptr<HealthReporter> health;
+        if (!deter_bh_server.empty() && deter_health_interval > 0) {
+            HealthReporterConfig health_config;
+            health_config.server = {deter_bh_server, deter_bh_user, deter_bh_password, deter_bh_verify_ssl};
+            health_config.device = deter_device_name;
+            health_config.version = PGN_VERSION;
+            health_config.interval = std::chrono::seconds(deter_health_interval);
+            health_config.expected_fps = deter_fps;
+            health_config.disk_path = deter_outdir;
+            health_config.hello_details = {
+                {"command", "deter"}, {"model", deter_model}, {"camera", deter_device},
+                {"fps", deter_fps}, {"effector", deter_effector}, {"fp32", fp32_inference},
+            };
+            health = std::make_shared<HealthReporter>(health_config);
         }
+        try {
+            auto target_classes = parse_classes(deter_target_classes);
+            auto camera = make_camera(deter_device, camera_options, deter_fps);
+            auto image_store = std::make_shared<ImageStore>(image_store_frames);
+            auto stream = Stream(image_store, camera.get());
 
-        auto manager = VideoEventManager(stream);
-        manager.add_subscriber(combined);
-        manager.add_subscriber(effector);
-
-        if (!deter_bh_server.empty()) {
-            auto dispatcher = std::make_shared<EventDispatcher>(
-                deter_bh_server, deter_bh_user, deter_bh_password, deter_bh_verify_ssl
+            auto motion_detector = std::make_shared<MotionDetector>(
+                image_store, 20, 21, 5, deter_motion_th_area, 1, std::chrono::seconds(2)
             );
-            manager.add_subscriber(dispatcher);
-        }
-
-        if (deter_record) {
-            auto recorder = std::make_shared<EventRecorder>(
-                std::set<EventType>({EventType::NEW_FRAME, EventType::DETECTION, EventType::EFFECTOR_ACTION}),
-                image_store, deter_outdir, deter_slack, deter_fps, kLookBackFrames
+            auto bird_detector = std::make_shared<BirdDetectorYolov5>(
+                image_store, deter_model, cv::Size(), 0.6f, 0.45f,
+                std::chrono::seconds(2), deter_motion_th_area, !fp32_inference
             );
-            manager.add_subscriber(recorder);
-        }
+            // Same chain as the Python MotionActivatedSingleClassDetector: YOLO
+            // only runs while there is motion (plus slack frames), and a class is
+            // reported only after a track reaches minimum_detections.
+            auto sequence_detector = std::make_shared<SingleClassSequenceDetector>(
+                bird_detector, image_store, deter_min_detections
+            );
+            auto combined = std::make_shared<MotionActivatedDetector>(
+                motion_detector, sequence_detector, image_store, deter_slack
+            );
 
-        manager.run();
-        return 0;
+            std::shared_ptr<Effector> effector;
+            if (deter_effector == "sound") {
+                SoundEffectorConfig sound_config;
+                sound_config.sound_file = deter_sound_path;
+                sound_config.volume = deter_sound_volume;
+                sound_config.alsa_card = deter_alsa_card;
+                sound_config.set_hardware_volume = true;
+                effector = std::make_shared<SoundEffector>(target_classes, sound_config);
+            } else {
+                effector = std::make_shared<MockEffector>(target_classes);
+            }
+
+            auto manager = VideoEventManager(stream);
+            manager.add_subscriber(combined);
+            manager.add_subscriber(effector);
+
+            if (!deter_bh_server.empty()) {
+                auto dispatcher = std::make_shared<EventDispatcher>(
+                    deter_bh_server, deter_bh_user, deter_bh_password, deter_bh_verify_ssl
+                );
+                manager.add_subscriber(dispatcher);
+            }
+
+            if (deter_record) {
+                auto recorder = std::make_shared<EventRecorder>(
+                    std::set<EventType>({EventType::NEW_FRAME, EventType::DETECTION, EventType::EFFECTOR_ACTION}),
+                    image_store, deter_outdir, deter_slack, deter_fps, kLookBackFrames
+                );
+                manager.add_subscriber(recorder);
+            }
+
+            if (health) {
+                health->set_pipeline_probe([bird_detector, combined] {
+                    const InferenceStats stats = bird_detector->take_stats();
+                    PipelineSample sample;
+                    sample.inferences = stats.inferences;
+                    sample.inference_total_ms = stats.total_ms;
+                    sample.inference_max_ms = stats.max_ms;
+                    sample.skipped_stale = stats.skipped_stale;
+                    sample.backlog = combined->backlog();
+                    return sample;
+                });
+                manager.add_subscriber(health);
+            }
+
+            manager.run();
+            return 0;
+        } catch (const std::exception& e) {
+            if (health) {
+                health->report_error(std::string("pgn deter stopped: ") + e.what());
+            }
+            throw;
+        }
     }
 
     return 0;

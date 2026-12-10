@@ -44,6 +44,20 @@ add_subdirectory(birdhub/remote_events)
 # app
 
 add_executable(pgn birdhub/birdhub.cpp)
+# Sent in the health reports. Taken from git when configuring, or given with
+# -DPGN_VERSION=... (e.g. for a copy of the source without .git).
+if(NOT PGN_VERSION)
+    execute_process(
+        COMMAND git describe --always --dirty
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        OUTPUT_VARIABLE PGN_VERSION
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+endif()
+if(NOT PGN_VERSION)
+    set(PGN_VERSION "unknown")
+endif()
+target_compile_definitions(pgn PRIVATE PGN_VERSION="${PGN_VERSION}")
 add_executable(example birdhub/example.cpp)
 add_executable(run_onnx_on_video birdhub/run_onnx_on_video.cpp)
 #target_include_directories(pgn PUBLIC ${LIBCAMERA_INCLUDE_DIRS})

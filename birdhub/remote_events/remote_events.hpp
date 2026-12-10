@@ -11,6 +11,29 @@
 #include <vector>
 #include <atomic>
 
+// A birdhub server address split for httplib: "https://host/api" becomes
+// {"https://host", "/api"}; without a path, base_path is empty.
+struct ServerAddress {
+    std::string scheme_host_port;
+    std::string base_path;
+};
+ServerAddress split_server_address(const std::string& address);
+
+struct ServerConnection {
+    std::string address;
+    std::string user;
+    std::string password;
+    bool verify_ssl = true;
+};
+
+// POST a JSON body to server.address + path. Failures are logged under `who`
+// and returned as false; nothing throws.
+bool post_json(const ServerConnection& server, const std::string& path, const std::string& body,
+               const std::string& who);
+
+// Naive local time ("2026-12-10T11:35:00"), the format the server expects.
+std::string timestamp_to_iso8601(const Timestamp& ts);
+
 /**
  * EventDispatcher - sends detection and recording events to a remote HTTP server.
  *

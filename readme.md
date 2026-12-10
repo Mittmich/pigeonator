@@ -77,6 +77,40 @@ chose are logged as `camera_configured`. List what a device offers with
   Under `libcamerify` the camera usually appears as `/dev/video0`. If `auto`
   fails, try `--pixel_format bgr24` or `--pixel_format yuv420`.
 
+### Running on the Raspberry Pi
+
+`pigeonator.sh` runs `deter` with the camera module, the sound effector and
+uploads to the birdhub server (`start`, `stop`, `status`). `stop` lets `pgn`
+finish the current recording. Settings go in `~/pigeonator/.env`, which git
+ignores; at least the server login:
+
+```sh
+PGN_BH_USER=...
+PGN_BH_PASSWORD=...
+PGN_LATITUDE=47.50N   # your location, for the day/night switch
+PGN_LONGITUDE=8.50E
+```
+
+The script's header lists the other settings. The log is `logs/pgn.log`.
+
+To run `pgn` only by day, install [sunwait](https://github.com/risacher/sunwait)
+(not packaged for Debian; build it and copy the binary to `~/.local/bin`) and
+add the line from `pigeonator.crontab` with `crontab -e`. Every 5 minutes
+`pigeonator.sh auto` starts `pgn` between dawn and dusk (civil twilight; change
+it with `PGN_TWILIGHT`) and stops it at night.
+
+### Health reports
+
+With `--bh_server`, `deter` also tells the birdhub server how it and the Pi
+are doing (`POST /diagnostics/`; the server's *Pi health* page shows it):
+`hello` at start, a `heartbeat` every `--health_interval` seconds (default 60;
+0 turns reports off) with CPU usage and temperature, load, memory, disk,
+`vcgencmd get_throttled`, camera fps and detection time, `bottleneck` when
+detection falls behind the camera, frames are dropped, the camera delivers
+less than half the requested fps or the CPU is throttled (each at most every
+10 minutes), `error` when `deter` stops on an error, and `goodbye` on a clean
+stop. The device is named after the host unless `--device_name` is given.
+
 ## Training the detection model
 
 The model is trained with the `yolov5` submodule on a Roboflow export in the
