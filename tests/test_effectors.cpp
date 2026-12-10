@@ -42,6 +42,8 @@ TEST_CASE("MockEffector: triggers on matching target class") {
     REQUIRE(!q->empty());
     auto event = q->front();
     CHECK(event->type == EventType::EFFECTOR_ACTION);
+    // The event recorder draws meta_data["type"] over the recording.
+    CHECK(event->get_meta_data().at("type") == "Mock Effect");
 }
 
 TEST_CASE("MockEffector: does not trigger on non-matching class") {
@@ -101,8 +103,9 @@ TEST_CASE("SoundEffector: triggers on matching class (non-blocking)") {
     effector.notify(make_detection_event("Pigeon"));
 
     // Give the detached thread a moment, but the event emission is synchronous
-    CHECK(!q->empty());
+    REQUIRE(!q->empty());
     CHECK(q->front()->type == EventType::EFFECTOR_ACTION);
+    CHECK(q->front()->get_meta_data().at("type") == "Audio Effector");
 }
 
 TEST_CASE("SoundEffector: plays the file without a shell") {

@@ -107,6 +107,8 @@ void SoundEffector::trigger(const Detection& detection) {
         std::cerr << "[SoundEffector] could not start " << player_command().front() << std::endl;
     }
 
-    std::map<std::string, std::string> meta{{"triggered_class", label}, {"sound_file", config.sound_file}};
+    // "type" is the text the event recorder draws over the recording.
+    std::map<std::string, std::string> meta{
+        {"type", "Audio Effector"}, {"triggered_class", label}, {"sound_file", config.sound_file}};
     emit_effector_action("effect_activated", meta);
 }
