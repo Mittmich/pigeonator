@@ -8,6 +8,7 @@
 #include <vector>
 #include <memory>
 #include <deque>
+#include <atomic>
 
 #pragma once
 
@@ -23,20 +24,20 @@ public:
     std::set<EventType> listening_to() override;
     void start() override;
     void stop() override;
-    void set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) override;
+    void set_event_queue(std::shared_ptr<EventQueue> event_queue) override;
     void notify(std::shared_ptr<Event> event) override;
     virtual std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) = 0;
 
 protected:
-    std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_write_queue;
+    std::shared_ptr<EventQueue> event_write_queue;
     std::set<EventType> listening_events;
     std::shared_ptr<ImageStore> image_store;
     void _start();
     std::thread queue_thread;
-    bool running = false;
+    std::atomic<bool> running{false};
     bool queue_registered = false;
     void poll_read_queue();
-    std::queue<std::shared_ptr<FrameEvent>> event_read_queue;
+    FrameQueue event_read_queue;
 };
 
 // create subclass of Detector for motion detection
@@ -71,22 +72,37 @@ private:
 
 class BirdDetectorYolov5 : public Detector {
 public:
+    // image_size: the model's input size. Empty (the default) takes it from
+    // the ONNX file; a model with a fixed input size always uses its own.
+    // prefer_fp16: on 64-bit ARM, run convolutions in FP16 (about 1.3x
+    // faster on a Raspberry Pi 5, same detections). OpenCV falls back to
+    // FP32 by itself if the CPU or the OpenCV build cannot do FP16.
     BirdDetectorYolov5(
         std::shared_ptr<ImageStore> image_store,
         const std::string& model_path,
-        cv::Size image_size = cv::Size(640, 640),
+        cv::Size image_size = cv::Size(),
         float confidence_threshold = 0.25f,
         float iou_threshold = 0.45f,
         std::chrono::seconds max_delay = std::chrono::seconds(10),
-        int threshold_area = 50
+        int threshold_area = 50,
+        bool prefer_fp16 = true
     );
     ~BirdDetectorYolov5();
     std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) override;
+
+    // The input size frames are resized to.
+    cv::Size input_size() const { return image_size; }
+    // Whether FP16 inference was requested (OpenCV may still fall back).
+    bool fp16_requested() const { return use_fp16; }
+
+    static constexpr int kDefaultInputSize = 640;
 
 private:
     std::string model_path;
     cv::dnn::Net net;
     cv::Size image_size;
+    bool prefer_fp16;
+    bool use_fp16 = false;
     float confidence_threshold;
     float iou_threshold;
     std::chrono::seconds max_delay;
@@ -130,10 +146,8 @@ struct Track {
     int total_detections_in_track;
     std::vector<cv::Point2f> trajectory;
     Timestamp last_detection_time;
-    // Keep the contributing detections for this track so we can emit one per frame upon consensus
+    // Single-box detections of this track not yet emitted as consensus
     std::vector<Detection> detections_in_track;
-    // Number of detections already emitted as consensus events (incremental emission support)
-    size_t emitted_detections_count = 0;
     
     Track(int id, const cv::Rect& bbox, Timestamp timestamp);
     std::string get_most_likely_class() const;
@@ -155,8 +169,9 @@ public:
     std::vector<Track> get_all_active_tracks() const;
     void remove_track(int track_id);
     void prune_tracks();
-    // Mark that a track has emitted detections up to new_total_emitted (exclusive index into detections_in_track)
-    void mark_detections_emitted(int track_id, size_t new_total_emitted);
+    // For each consensus track: a copy of the track and the detections it
+    // has not emitted yet (which the live track then forgets).
+    std::vector<std::pair<Track, std::vector<Detection>>> take_unemitted_consensus_detections(int minimum_detections);
     
 private:
     std::vector<Track> active_tracks;
@@ -169,7 +184,6 @@ private:
     float calculate_distance(const cv::Point2f& p1, const cv::Point2f& p2) const;
     void associate_detections_to_tracks(const std::vector<Detection>& detections, Timestamp current_time);
     void create_new_tracks(const std::vector<Detection>& unassociated_detections, Timestamp current_time);
-    bool should_drop_track_for_path_length(Track& track, const cv::Point2f& new_center);
     void increment_frames_without_detection();
 };
 
@@ -192,17 +206,12 @@ private:
     std::shared_ptr<Detector> base_detector;
     int minimum_number_detections;
     std::unique_ptr<ObjectTracker> tracker;
-    
-    // Track-based detection storage
-    std::map<int, std::vector<Detection>> detections_by_track;
-    
-    void process_consensus_tracks(const std::vector<Track>& consensus_tracks, Timestamp timestamp);
+
     std::vector<Detection> rewrite_track_detections_to_consensus(
         const std::vector<Detection>& track_detections, 
         const Track& consensus_track,
         Timestamp timestamp
     );
-    void cleanup_completed_tracks(const std::vector<Track>& consensus_tracks);
     std::optional<std::map<std::string, std::string>> create_consensus_metadata(const Track& track) const;
 };
 
@@ -233,6 +242,7 @@ private:
     
     // Helper methods
     void update_frame_history(std::shared_ptr<FrameEvent> frame_event);
-    void process_accumulated_frames();
+    std::vector<Detection> process_accumulated_frames(
+        const std::map<std::string, std::string>& activation_meta);
     void reset_motion_state();
 };

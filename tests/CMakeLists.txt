@@ -14,7 +14,7 @@ target_link_libraries(test_utils PUBLIC
 )
 
 
-add_executable(all_tests main.cpp test_video.cpp test_events.cpp test_detection.cpp test_recorder.cpp test_orchestration.cpp test_bird_detector.cpp test_single_class_sequence_detector.cpp test_motion_activated_detector.cpp test_effectors.cpp test_remote_events.cpp)
+add_executable(all_tests main.cpp test_video.cpp test_events.cpp test_detection.cpp test_recorder.cpp test_orchestration.cpp test_bird_detector.cpp test_single_class_sequence_detector.cpp test_motion_activated_detector.cpp test_effectors.cpp test_remote_events.cpp test_pixel_format.cpp test_onnx_info.cpp)
 target_include_directories(all_tests PUBLIC
                          "${PROJECT_BINARY_DIR}"
                          "${PROJECT_SOURCE_DIR}/birdhub/video"
@@ -62,3 +62,6 @@ target_include_directories(perf_tests PUBLIC
                            )
 target_link_libraries(perf_tests PRIVATE doctest::doctest ${OpenCV_LIBS})
 target_link_libraries(perf_tests PUBLIC Events Video Detection Orchestration Recorder MemoryManagement test_utils)
+
+# Tests read fixtures (weights/, tests/test_videos/) relative to the repo root.
+add_test(NAME all_tests COMMAND all_tests WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})

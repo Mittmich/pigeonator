@@ -7,6 +7,7 @@
 #include <memory>
 #include <signal.h>
 #include <atomic>
+#include <mutex>
 
 #ifndef BIRDHUB_ORCHESTRATION_HPP
 #define BIRDHUB_ORCHESTRATION_HPP
@@ -37,11 +38,18 @@ public:
     static void signal_handler(int signal);
     
 private:
+    void dispatch(const std::shared_ptr<Event>& event);
+    void log_event_summary(const std::shared_ptr<Event>& event);
+    void shutdown();
+
     Stream &stream;
     std::vector<std::shared_ptr<Subscriber>> subscribers;
-    std::shared_ptr<std::queue<std::shared_ptr<Event>>>  event_queue;
-    std::shared_ptr<std::queue<std::shared_ptr<FrameEvent>>> frame_queue;
-    bool running = false;
+    std::shared_ptr<EventQueue>  event_queue;
+    std::shared_ptr<FrameQueue> frame_queue;
+    std::atomic<bool> running{false};
+    std::atomic<bool> run_active{false};
+    std::mutex shutdown_mutex;
+    bool shut_down = false;
 };
 
 #endif

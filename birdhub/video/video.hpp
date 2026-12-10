@@ -13,8 +13,10 @@
 #include <opencv2/opencv.hpp>
 #include <vector>
 #include <thread>
+#include <atomic>
 #include "events.hpp"
 #include "mm.hpp"
+#include "pixel_format.hpp"
 
 #ifdef __linux__
 #include <linux/videodev2.h>
@@ -22,6 +24,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <poll.h>
 #endif
 
 class CameraCapture {
@@ -36,26 +39,39 @@ public:
 };
 
 #ifdef __linux__
-// V4l2CameraCapture class
+// Capture from a V4L2 device (/dev/videoN): USB (UVC) webcams directly, and
+// Raspberry Pi camera modules through libcamera's V4L2 compatibility layer
+// (run the program under `libcamerify`).
 class V4l2CameraCapture : public CameraCapture {
 public:
-    V4l2CameraCapture(const char* device, int width, int height, uint32_t pixel_format, bool non_blocking);
+    // pixel_format: a pixfmt:: code, or pixfmt::AUTO to pick from what the
+    // device offers. fps <= 0 keeps the device's frame rate. The driver may
+    // adjust width/height; frame_size() reports the actual size.
+    V4l2CameraCapture(std::string device, int width, int height,
+                      uint32_t pixel_format = pixfmt::AUTO,
+                      bool non_blocking = false, int fps = 0);
     ~V4l2CameraCapture();
     void startStreaming() override;
     void stopStreaming() override;
     cv::Mat getNextFrame() override;
+    cv::Size frame_size() const { return cv::Size(width_, height_); }
+    uint32_t pixel_format() const { return pixel_format_; }
 
 private:
-    const char* device_;
+    std::string device_;
     int width_;
     int height_;
+    int bytes_per_line_ = 0;
     uint32_t pixel_format_;
+    int fps_;
     int fd_;
     bool non_blocking_;
     std::vector<void*> buffers_;
+    std::vector<size_t> buffer_lengths_;
     bool started = false;
     bool openDevice();
     bool initDevice();
+    std::vector<uint32_t> offered_formats() const;
     void cleanup();
 };
 #endif
@@ -94,7 +110,7 @@ public:
         bool write_timestamps = true);
     // registering the frame queue needs to be separte from the constructor because
     // the evenemanager needs to attach it to the stream
-    virtual void register_frame_queue(std::shared_ptr<std::queue<std::shared_ptr<FrameEvent>>> frame_queue);
+    virtual void register_frame_queue(std::shared_ptr<FrameQueue> frame_queue);
     virtual void start();
     virtual void stop();
 
@@ -103,10 +119,10 @@ protected:
     std::shared_ptr<ImageStore> image_store;
     bool write_timestamps;
     CameraCapture *cam_capture;
-    std::shared_ptr<std::queue<std::shared_ptr<FrameEvent>>> frame_queue;
+    std::shared_ptr<FrameQueue> frame_queue;
     void _start();
     std::thread queue_thread;
-    bool running = false;
+    std::atomic<bool> running{false};
     bool queue_registered = false;
 };
 

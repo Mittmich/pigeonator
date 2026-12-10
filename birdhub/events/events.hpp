@@ -15,6 +15,82 @@
 #ifndef BIRDHUB_EVENTS_EVENTS_HPP
 #define BIRDHUB_EVENTS_EVENTS_HPP
 
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+
+// Thread-safe FIFO used for every queue that is shared between threads
+// (stream -> manager, subscribers -> manager, manager -> subscriber workers).
+// It keeps the std::queue-style calls (push/empty/size/front/pop) so that
+// single-threaded code and tests read naturally; concurrent consumers should
+// use try_pop()/wait_pop_for(), which check and remove atomically.
+template <typename T>
+class ConcurrentQueue {
+public:
+    void push(T value) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            items_.push_back(std::move(value));
+        }
+        cv_.notify_one();
+    }
+
+    std::optional<T> try_pop() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return pop_locked();
+    }
+
+    // Blocks until an item is available or the timeout expires.
+    template <typename Rep, typename Period>
+    std::optional<T> wait_pop_for(std::chrono::duration<Rep, Period> timeout) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait_for(lock, timeout, [this] { return !items_.empty(); });
+        return pop_locked();
+    }
+
+    bool empty() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return items_.empty();
+    }
+
+    size_t size() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return items_.size();
+    }
+
+    // Returns a copy of the oldest item. Precondition: !empty().
+    T front() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return items_.front();
+    }
+
+    void pop() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!items_.empty()) {
+            items_.pop_front();
+        }
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        items_.clear();
+    }
+
+private:
+    std::optional<T> pop_locked() {
+        if (items_.empty()) {
+            return std::nullopt;
+        }
+        T value = std::move(items_.front());
+        items_.pop_front();
+        return value;
+    }
+
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<T> items_;
+};
+
 // Define timestamp type with millisecond precision
 using Timestamp = std::chrono::time_point<std::chrono::system_clock, std::chrono::milliseconds>;
 
@@ -58,9 +134,10 @@ public:
          std::optional<std::map<std::string,
          std::string>> meta_data);
     ~FrameEvent();
-    EventType type = EventType::NEW_FRAME;
 };
 
+using EventQueue = ConcurrentQueue<std::shared_ptr<Event>>;
+using FrameQueue = ConcurrentQueue<std::shared_ptr<FrameEvent>>;
 
 // create base class for subscribers
 
@@ -70,7 +147,7 @@ public:
     virtual std::set<EventType> listening_to() = 0;
     virtual void start() = 0;
     virtual void stop() = 0;
-    virtual void set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) = 0;
+    virtual void set_event_queue(std::shared_ptr<EventQueue> event_queue) = 0;
     virtual void notify(std::shared_ptr<Event> event) = 0;
 };
 
@@ -115,7 +192,6 @@ public:
          std::vector<Detection> detections,
          std::optional<std::map<std::string, std::string>> meta_data = std::nullopt);
     ~DetectionEvent();
-    EventType type = EventType::DETECTION;
     std::vector<Detection> get_detections() const;
     Timestamp get_last_frame_timestamp() const;
 private:
@@ -129,7 +205,6 @@ public:
         std::string action,
         std::optional<std::map<std::string, std::string>> meta_data = std::nullopt);
     ~EffectorActionEvent();
-    EventType type = EventType::EFFECTOR_ACTION;
     std::string get_action() const;
 private:
     std::string action;
@@ -143,7 +218,6 @@ public:
         std::string recording_file,
         std::optional<std::map<std::string, std::string>> meta_data = std::nullopt);
     ~RecordingStoppedEvent();
-    EventType type = EventType::RECORDING_STOPPED;
     Timestamp get_recording_start() const;
     Timestamp get_recording_end() const;
     std::string get_recording_file() const;

@@ -52,7 +52,7 @@ public:
     }
     void start() override {}
     void stop() override {}
-    void set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> eq) override {
+    void set_event_queue(std::shared_ptr<EventQueue> eq) override {
         (void)eq;
     }
     void notify(std::shared_ptr<Event> event) override {
@@ -99,7 +99,7 @@ TEST_CASE("Performance - full detection pipeline throughput") {
         image_store, 24, 21, 5, 100, 0, std::chrono::seconds(100));
 
     auto bird_detector = std::make_shared<BirdDetectorYolov5>(
-        image_store, "weights/bh_v3.onnx", cv::Size(640, 640),
+        image_store, "weights/bh_v4_320.onnx", cv::Size(), // the model fixes the input size
         0.25f, 0.45f, std::chrono::seconds(500), 50);
 
     auto motion_activated_detector = std::make_shared<MotionActivatedDetector>(
@@ -127,7 +127,7 @@ TEST_CASE("Performance - full detection pipeline throughput") {
     double frame_fps = static_cast<double>(frame_counter->frame_count.load()) / duration_seconds;
 
     size_t det_count = 0;
-    for (const auto& event : mock_subscriber->received_events) {
+    for (const auto& event : mock_subscriber->received_events()) {
         if (event->type == EventType::DETECTION) det_count++;
     }
     double det_per_sec = static_cast<double>(det_count) / duration_seconds;
@@ -159,7 +159,7 @@ TEST_CASE("Performance - bird detector only throughput") {
 
     // Create detector (not wired into event pipeline)
     BirdDetectorYolov5 detector(
-        image_store, "weights/bh_v3.onnx", cv::Size(640, 640),
+        image_store, "weights/bh_v4_320.onnx", cv::Size(), // the model fixes the input size
         0.25f, 0.45f, std::chrono::seconds(500), 1);
 
     // Run inference on every frame in a tight loop, cycling through frames

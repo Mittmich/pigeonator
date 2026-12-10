@@ -67,7 +67,7 @@ TEST_CASE("Single frame is enqued correctly by stream") {
     cv::Mat img = create_random_image(3, 3);
     cam_capture.setMockFrames({img});
     Stream stream(store, &cam_capture);
-    auto frame_queue = std::make_shared<std::queue<std::shared_ptr<FrameEvent>>>();
+    auto frame_queue = std::make_shared<FrameQueue>();
     stream.register_frame_queue(frame_queue);
     stream.start();
     // Wait for 500 ms to allow the stream to process the frame

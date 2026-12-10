@@ -1,4 +1,5 @@
-add_library(Video video.hpp video.cpp)
+add_library(Video video.hpp video.cpp pixel_format.hpp pixel_format.cpp)
+target_include_directories(Video PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(Video PUBLIC ${OpenCV_INCLUDE_DIRS})
 target_include_directories(Video PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/../logging)
 target_link_libraries(Video PUBLIC Logger)

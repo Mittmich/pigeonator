@@ -654,3 +654,94 @@ TEST_CASE("SingleClassSequenceDetector - Incremental Emission After Consensus") 
     CHECK(total_emitted == total_frames);            // We emitted exactly one per frame overall (3 + 1 + 1 + 1)
     CHECK(emitted_ms.size() == total_frames);       // No duplicates
 }
+
+namespace {
+std::optional<DetectionEvent> run_frame(
+    SingleClassSequenceDetector& detector,
+    MockDetector& mock,
+    std::shared_ptr<ImageStore> image_store,
+    size_t frame_index,
+    const std::vector<cv::Rect>& boxes_in_one_detection
+) {
+    Timestamp timestamp = test_now() + std::chrono::milliseconds(frame_index * 100);
+    cv::Mat img = create_pigeon_track_image(100, 100, static_cast<int>(frame_index));
+    image_store->put(timestamp, img);
+    mock.clear_mock_detections();
+    if (!boxes_in_one_detection.empty()) {
+        // all boxes in ONE Detection, the way BirdDetectorYolov5 reports them
+        MockDetector::MockDetectionData data;
+        for (const auto& box : boxes_in_one_detection) {
+            data.labels.push_back("pigeon");
+            data.confidences.push_back(0.9f);
+            data.bboxes.push_back(box);
+            data.areas.push_back(box.area());
+        }
+        mock.mock_detections.push_back(data);
+    }
+    return detector.detect(std::make_shared<FrameEvent>(timestamp, std::nullopt));
+}
+}
+
+TEST_CASE("SingleClassSequenceDetector - tracks age on frames without detections") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto mock = std::make_shared<MockDetector>(image_store);
+    mock->should_return_detection = true;
+    SingleClassSequenceDetector detector(mock, image_store, 3, 0.3f, 2, 100.0f);
+
+    const cv::Rect box(100, 100, 40, 30);
+    CHECK_FALSE(run_frame(detector, *mock, image_store, 0, {box}).has_value());
+    CHECK_FALSE(run_frame(detector, *mock, image_store, 1, {box}).has_value());
+    // three empty frames: more than max_frames_without_detection (2)
+    for (size_t i = 2; i < 5; ++i) {
+        CHECK_FALSE(run_frame(detector, *mock, image_store, i, {}).has_value());
+    }
+    // the old track is gone, so this is detection 1 of a new track
+    CHECK_FALSE(run_frame(detector, *mock, image_store, 5, {box}).has_value());
+}
+
+TEST_CASE("SingleClassSequenceDetector - several birds in one detection get separate tracks") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto mock = std::make_shared<MockDetector>(image_store);
+    mock->should_return_detection = true;
+    SingleClassSequenceDetector detector(mock, image_store, 3, 0.3f, 5, 100.0f);
+
+    // Bird A is there from frame 0; bird B arrives in frame 1, reported in
+    // the same Detection as A (which already matches a track).
+    std::set<std::string> uuids;
+    size_t emitted = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        const int dx = static_cast<int>(i) * 5;
+        std::vector<cv::Rect> boxes = {cv::Rect(50 + dx, 50, 40, 30)};
+        if (i >= 1) {
+            boxes.push_back(cv::Rect(400 + dx, 300, 40, 30));
+        }
+        if (auto result = run_frame(detector, *mock, image_store, i, boxes)) {
+            for (const auto& detection : result->get_detections()) {
+                uuids.insert(detection.get_track_uuids()->front());
+                emitted++;
+            }
+        }
+    }
+    // A: 4 detections, B: 3 detections, each reaching consensus (3)
+    CHECK(uuids.size() == 2);
+    CHECK(emitted == 7);
+}
+
+TEST_CASE("SingleClassSequenceDetector - consensus detections keep each frame's box") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto mock = std::make_shared<MockDetector>(image_store);
+    mock->should_return_detection = true;
+    SingleClassSequenceDetector detector(mock, image_store, 3, 0.3f, 5, 100.0f);
+
+    std::vector<cv::Rect> boxes = {cv::Rect(100, 100, 40, 30), cv::Rect(108, 102, 40, 30), cv::Rect(116, 104, 40, 30)};
+    std::optional<DetectionEvent> result;
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        result = run_frame(detector, *mock, image_store, i, {boxes[i]});
+    }
+    REQUIRE(result.has_value());
+    auto detections = result->get_detections();
+    REQUIRE(detections.size() == boxes.size());
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        CHECK(detections[i].get_bounding_boxes()->front() == boxes[i]);
+    }
+}

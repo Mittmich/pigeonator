@@ -13,6 +13,7 @@ void MockEffector::trigger(const Detection& detection) {
                         : "unknown";
     std::cout << "[MockEffector] Activated for class: " << label << std::endl;
 
-    std::map<std::string, std::string> meta{{"triggered_class", label}};
+    // "type" is the text the event recorder draws over the recording.
+    std::map<std::string, std::string> meta{{"type", "Mock Effect"}, {"triggered_class", label}};
     emit_effector_action("effect_activated", meta);
 }

@@ -20,8 +20,8 @@ static std::shared_ptr<DetectionEvent> make_detection_event(const std::string& l
 }
 
 // Helper: attach an event queue to a subscriber
-static std::shared_ptr<std::queue<std::shared_ptr<Event>>> attach_queue(Subscriber& s) {
-    auto q = std::make_shared<std::queue<std::shared_ptr<Event>>>();
+static std::shared_ptr<EventQueue> attach_queue(Subscriber& s) {
+    auto q = std::make_shared<EventQueue>();
     s.set_event_queue(q);
     return q;
 }
@@ -42,6 +42,8 @@ TEST_CASE("MockEffector: triggers on matching target class") {
     REQUIRE(!q->empty());
     auto event = q->front();
     CHECK(event->type == EventType::EFFECTOR_ACTION);
+    // The event recorder draws meta_data["type"] over the recording.
+    CHECK(event->get_meta_data().at("type") == "Mock Effect");
 }
 
 TEST_CASE("MockEffector: does not trigger on non-matching class") {
@@ -101,6 +103,19 @@ TEST_CASE("SoundEffector: triggers on matching class (non-blocking)") {
     effector.notify(make_detection_event("Pigeon"));
 
     // Give the detached thread a moment, but the event emission is synchronous
-    CHECK(!q->empty());
+    REQUIRE(!q->empty());
     CHECK(q->front()->type == EventType::EFFECTOR_ACTION);
+    CHECK(q->front()->get_meta_data().at("type") == "Audio Effector");
+}
+
+TEST_CASE("SoundEffector: plays the file without a shell") {
+    // A name a shell would interpret must reach the player as one argument.
+    const std::string file = "/tmp/a sound; rm -rf x.mp3";
+    SoundEffector effector({"Pigeon"}, file);
+    auto command = effector.player_command();
+    REQUIRE(!command.empty());
+    CHECK(command.back() == file);
+#ifndef __APPLE__
+    CHECK(command.front() == "ffplay");
+#endif
 }

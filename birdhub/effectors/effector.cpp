@@ -15,7 +15,7 @@ std::set<EventType> Effector::listening_to() {
 void Effector::start() {}
 void Effector::stop() {}
 
-void Effector::set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> eq) {
+void Effector::set_event_queue(std::shared_ptr<EventQueue> eq) {
     event_queue = eq;
 }
 
@@ -28,6 +28,8 @@ void Effector::notify(std::shared_ptr<Event> event) {
     for (const auto& detection : det_event->get_detections()) {
         if (is_target_class(detection)) {
             last_activation = now();
+            auto frame_event = detection.get_frame_event();
+            triggering_detection_time = frame_event ? frame_event->get_timestamp() : detection.get_timestamp();
             trigger(detection);
             return;
         }
@@ -44,9 +46,15 @@ void Effector::emit_effector_action(
     const std::string& action,
     std::optional<std::map<std::string, std::string>> meta_data)
 {
-    if (event_queue) {
-        event_queue->push(std::make_shared<EffectorActionEvent>(now(), action, meta_data));
+    if (!event_queue) {
+        return;
     }
+    auto meta = meta_data.value_or(std::map<std::string, std::string>{});
+    if (triggering_detection_time.has_value()) {
+        meta["detection_timestamp_ms"] = std::to_string(
+            triggering_detection_time->time_since_epoch().count());
+    }
+    event_queue->push(std::make_shared<EffectorActionEvent>(now(), action, meta));
 }
 
 bool Effector::is_target_class(const Detection& detection) const {

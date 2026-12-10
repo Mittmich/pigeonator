@@ -390,11 +390,16 @@ TEST_CASE("MotionActivatedDetector - Complex Scenario") {
             
             if (result.has_value() && !config.expected_activation_type.empty()) {
                 auto detections = result.value().get_detections();
-                REQUIRE(detections.size() == 1);
-                
-                auto meta_data = detections[0].get_meta_data();
-                REQUIRE(meta_data.has_value());
-                CHECK(meta_data.value()["activation_type"] == config.expected_activation_type);
+                // On motion onset the buffered frames (0 and 1) are run through
+                // the secondary detector too and their detections are returned
+                // with the current one; afterwards it is one per frame.
+                REQUIRE(detections.size() == (i == 2 ? 3u : 1u));
+
+                for (const auto& detection : detections) {
+                    auto meta_data = detection.get_meta_data();
+                    REQUIRE(meta_data.has_value());
+                    CHECK(meta_data.value()["activation_type"] == config.expected_activation_type);
+                }
                 
                 INFO("Frame " << i << " correctly detected with activation type: " << config.expected_activation_type);
             } else if (!result.has_value() && config.expected_activation_type.empty()) {

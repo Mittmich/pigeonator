@@ -1,4 +1,7 @@
 #include "detection.hpp"
+#include "logger.hpp"
+#include "onnx_info.hpp"
+#include <opencv2/core/cuda.hpp>
 #include <string>
 #include <iostream>
 #include <fstream>
@@ -30,7 +33,7 @@ std::set<EventType> Detector::listening_to() {
     return listening_events;
 }
 
-void Detector::set_event_queue(std::shared_ptr<std::queue<std::shared_ptr<Event>>> event_queue) {
+void Detector::set_event_queue(std::shared_ptr<EventQueue> event_queue) {
     this->event_write_queue = event_queue;
     this->queue_registered = true;
 }
@@ -67,27 +70,20 @@ void Detector::stop() {
 void Detector::_start() {
     while (this->running) {
         poll_read_queue();
-        std::this_thread::sleep_for(std::chrono::milliseconds(10)); // Add sleep
     }
 }
 
 void Detector::poll_read_queue() {
-    // check if event queue is empty
-    if (this->event_read_queue.empty()) {
+    // Block briefly for the next frame so the thread neither spins nor
+    // misses the stop signal for long.
+    auto event = this->event_read_queue.wait_pop_for(std::chrono::milliseconds(50));
+    if (!event.has_value()) {
         return;
     }
-    // get event from queue
-    std::shared_ptr<FrameEvent> event = this->event_read_queue.front();
-    std::optional<DetectionEvent> detections = detect(event);
-    // check if detections are present
+    std::optional<DetectionEvent> detections = detect(event.value());
     if (detections.has_value()) {
-        // print detections with a nicely formatted timestamp
-        auto timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(detections.value().get_timestamp().time_since_epoch()).count();
-        std::cout << "Detections at " << timestamp_ms << "ms since epoch" << std::endl;
         this->event_write_queue->push(std::make_shared<DetectionEvent>(detections.value()));
     }
-    // remove event from read queue
-    this->event_read_queue.pop();
 }
 
 MotionDetector::MotionDetector(
@@ -127,11 +123,12 @@ std::optional<DetectionEvent> MotionDetector::detect(std::shared_ptr<FrameEvent>
     if (frame_event->get_timestamp() < std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()) - max_delay) {
         return std::nullopt;
     }
-    // check whether image exists
-    if (!image_store->get(frame_event->get_timestamp()).has_value()) {
+    // single lookup: the frame may be evicted between two calls
+    std::optional<cv::Mat> stored_image = image_store->get(frame_event->get_timestamp());
+    if (!stored_image.has_value()) {
         return std::nullopt;
     }
-    cv::Mat current_image = image_store->get(frame_event->get_timestamp()).value();
+    cv::Mat current_image = stored_image.value();
     // preprocess image
     cv::Mat processed_image = preprocess_image(current_image);
     // check if previous image is empty
@@ -224,10 +221,12 @@ BirdDetectorYolov5::BirdDetectorYolov5(
     float confidence_threshold,
     float iou_threshold,
     std::chrono::seconds max_delay,
-    int threshold_area
+    int threshold_area,
+    bool prefer_fp16
 ) : Detector({EventType::NEW_FRAME}, image_store),
     model_path(model_path),
     image_size(image_size),
+    prefer_fp16(prefer_fp16),
     confidence_threshold(confidence_threshold),
     iou_threshold(iou_threshold),
     max_delay(max_delay),
@@ -246,17 +245,42 @@ void BirdDetectorYolov5::load_model() {
             throw std::runtime_error("Failed to load ONNX model from: " + model_path);
         }
         
-        // Use GPU if available
-        if (cv::dnn::DNN_BACKEND_CUDA) {
+        // A model exported with a fixed input size only works at that size.
+        const std::optional<cv::Size> model_size = onnx_input_size(model_path);
+        if (model_size) {
+            if (!image_size.empty() && image_size != *model_size) {
+                std::cerr << "Model " << model_path << " expects " << model_size->width << "x"
+                          << model_size->height << " input; ignoring requested " << image_size.width
+                          << "x" << image_size.height << std::endl;
+            }
+            image_size = *model_size;
+        } else if (image_size.empty()) {
+            image_size = cv::Size(kDefaultInputSize, kDefaultInputSize);
+        }
+
+        // Use GPU only if OpenCV was built with CUDA and a device exists
+        std::string target_name;
+        if (cv::cuda::getCudaEnabledDeviceCount() > 0) {
             net.setPreferableBackend(cv::dnn::DNN_BACKEND_CUDA);
             net.setPreferableTarget(cv::dnn::DNN_TARGET_CUDA);
+            target_name = "cuda";
         } else {
             net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-            net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+#if defined(__aarch64__) || defined(__arm64__)
+            // FP16 convolutions need ARMv8.2 (Pi 5; not Pi 4) and an OpenCV
+            // built with __arm64__ defined on Linux (conan/profiles/linux-armv8);
+            // otherwise OpenCV logs a warning and stays on FP32.
+            use_fp16 = prefer_fp16;
+#endif
+            net.setPreferableTarget(use_fp16 ? cv::dnn::DNN_TARGET_CPU_FP16 : cv::dnn::DNN_TARGET_CPU);
+            target_name = use_fp16 ? "cpu_fp16" : "cpu";
         }
-        
+
         model_loaded = true;
         std::cout << "YOLOv5 model loaded successfully from: " << model_path << std::endl;
+        log_event("INFO", "detector_configured",
+                  model_path + " input=" + std::to_string(image_size.width) + "x" +
+                  std::to_string(image_size.height) + " target=" + target_name);
         
         // Try to load class names from model metadata
         load_class_names_from_model();
@@ -331,17 +355,10 @@ void BirdDetectorYolov5::load_class_names_from_model() {
 }
 
 cv::Mat BirdDetectorYolov5::preprocess_image(const cv::Mat& image) {
-    cv::Mat resized;
-    cv::resize(image, resized, image_size);
-    
-    // Convert BGR to RGB
-    cv::Mat rgb;
-    cv::cvtColor(resized, rgb, cv::COLOR_BGR2RGB);
-    
-    // Create blob from image
+    // Same as the Python version: stretch-resize to the model size, scale
+    // to [0, 1] and convert BGR -> RGB exactly once (swapRB = true).
     cv::Mat blob;
-    cv::dnn::blobFromImage(rgb, blob, 1.0/255.0, image_size, cv::Scalar(0,0,0), true, false, CV_32F);
-    
+    cv::dnn::blobFromImage(image, blob, 1.0/255.0, image_size, cv::Scalar(0,0,0), true, false, CV_32F);
     return blob;
 }
 
@@ -444,12 +461,12 @@ std::optional<DetectionEvent> BirdDetectorYolov5::detect(std::shared_ptr<FrameEv
         return std::nullopt;
     }
     
-    // Check whether image exists
-    if (!image_store->get(frame_event->get_timestamp()).has_value()) {
+    // single lookup: the frame may be evicted between two calls
+    std::optional<cv::Mat> stored_image = image_store->get(frame_event->get_timestamp());
+    if (!stored_image.has_value()) {
         return std::nullopt;
     }
-    
-    cv::Mat image = image_store->get(frame_event->get_timestamp()).value();
+    cv::Mat image = stored_image.value();
     cv::Size original_size = image.size();
     
     // Preprocess image
@@ -622,153 +639,119 @@ void ObjectTracker::update_tracks(const std::vector<Detection>& detections, Time
     prune_tracks();
 }
 
+namespace {
+// One box of a (possibly multi-box) Detection, as its own single-box Detection.
+Detection single_box_detection(const Detection& detection, size_t i) {
+    const auto boxes = detection.get_bounding_boxes().value();
+    const auto labels = detection.get_labels().value();
+    const auto confidences = detection.get_confidences().value();
+    std::optional<std::vector<std::string>> uuids;
+    if (auto all = detection.get_track_uuids(); all && i < all->size()) {
+        uuids = std::vector<std::string>{(*all)[i]};
+    }
+    return Detection(
+        detection.get_timestamp(),
+        detection.get_frame_event(),
+        std::vector<std::string>{i < labels.size() ? labels[i] : "unknown"},
+        std::vector<float>{i < confidences.size() ? confidences[i] : 0.0f},
+        std::vector<cv::Rect>{boxes[i]},
+        std::vector<int>{boxes[i].area()},
+        detection.get_meta_data(),
+        uuids
+    );
+}
+
+cv::Point2f box_center(const cv::Rect& box) {
+    return cv::Point2f(box.x + box.width / 2.0f, box.y + box.height / 2.0f);
+}
+
+constexpr size_t kMaxTrajectoryPoints = 200;
+}
+
 void ObjectTracker::associate_detections_to_tracks(
     const std::vector<Detection>& detections, 
     Timestamp current_time
 ) {
-    std::vector<bool> detection_associated(detections.size(), false);
-    
-    // Extract bounding boxes from detections
-    std::vector<cv::Rect> detection_boxes;
-    std::vector<std::string> detection_labels;
-    std::vector<float> detection_confidences;
-    std::vector<size_t> detection_indices;
-    
-    for (size_t det_idx = 0; det_idx < detections.size(); ++det_idx) {
-        const auto& detection = detections[det_idx];
+    // Flatten to one entry per box; a detector reports all boxes of a frame
+    // in one Detection, and each box may belong to a different object.
+    std::vector<Detection> boxes;
+    for (const auto& detection : detections) {
         auto bboxes = detection.get_bounding_boxes();
-        auto labels = detection.get_labels();
-        auto confidences = detection.get_confidences();
-        
-        if (bboxes.has_value() && labels.has_value() && confidences.has_value()) {
-            const auto& bbox_vec = bboxes.value();
-            const auto& label_vec = labels.value();
-            const auto& conf_vec = confidences.value();
-            
-            for (size_t i = 0; i < bbox_vec.size(); ++i) {
-                detection_boxes.push_back(bbox_vec[i]);
-                detection_labels.push_back(i < label_vec.size() ? label_vec[i] : "unknown");
-                detection_confidences.push_back(i < conf_vec.size() ? conf_vec[i] : 0.0f);
-                detection_indices.push_back(det_idx);
-            }
+        if (!bboxes.has_value() || !detection.get_labels().has_value() ||
+            !detection.get_confidences().has_value()) {
+            continue;
+        }
+        for (size_t i = 0; i < bboxes->size(); ++i) {
+            boxes.push_back(single_box_detection(detection, i));
         }
     }
-    
-    // Associate each detection box with tracks
-    for (size_t box_idx = 0; box_idx < detection_boxes.size(); ++box_idx) {
-        const cv::Rect& det_box = detection_boxes[box_idx];
-        cv::Point2f det_center(det_box.x + det_box.width/2.0f, det_box.y + det_box.height/2.0f);
-        
-        float best_iou = 0.0f;
-        int best_track_idx = -1;
-        
-        // Find best matching track
-        for (size_t track_idx = 0; track_idx < active_tracks.size(); ++track_idx) {
-            Track& track = active_tracks[track_idx];
-            float iou = calculate_iou(track.last_bbox, det_box);
-            
-            if (iou > iou_threshold && iou > best_iou) {
-                // Check if path length would exceed threshold
-                if (!should_drop_track_for_path_length(track, det_center)) {
-                    best_iou = iou;
-                    best_track_idx = track_idx;
-                }
-            }
-        }
-        
-        // Update best matching track
-    if (best_track_idx >= 0) {
-            Track& track = active_tracks[best_track_idx];
-            
-            // Update track properties
-            track.last_bbox = det_box;
-            track.last_center = det_center;
-            track.trajectory.push_back(det_center);
-            track.frames_since_last_detection = 0;
-            track.total_detections_in_track++;
-            track.last_detection_time = current_time;
-            
-            // Update class statistics
-            std::string class_name = detection_labels[box_idx];
-            float confidence = detection_confidences[box_idx];
-            
-            if (track.class_votes.find(class_name) == track.class_votes.end()) {
-                track.class_votes[class_name] = ClassStatistics();
-            }
-            track.class_votes[class_name].total_confidence += confidence;
-            track.class_votes[class_name].detection_count++;
-            
-            // Mark detection as associated
-            size_t orig_det_idx = detection_indices[box_idx];
-            detection_associated[orig_det_idx] = true;
 
-            // Record contributing detection into track history to enable consensus emission per frame
-            track.detections_in_track.push_back(detections[orig_det_idx]);
+    // Candidate (box, track) pairs: enough overlap and a plausible jump.
+    struct Candidate { float iou; size_t box; size_t track; };
+    std::vector<Candidate> candidates;
+    for (size_t b = 0; b < boxes.size(); ++b) {
+        const cv::Rect box = boxes[b].get_bounding_boxes()->front();
+        for (size_t t = 0; t < active_tracks.size(); ++t) {
+            float iou = calculate_iou(active_tracks[t].last_bbox, box);
+            if (iou > iou_threshold &&
+                calculate_distance(active_tracks[t].last_center, box_center(box)) <= max_path_length_threshold) {
+                candidates.push_back({iou, b, t});
+            }
         }
     }
-    
-    // Create new tracks for unassociated detections
-    std::vector<Detection> unassociated_detections;
-    for (size_t i = 0; i < detections.size(); ++i) {
-        if (!detection_associated[i]) {
-            unassociated_detections.push_back(detections[i]);
+    // Greedy one-to-one matching, best overlap first.
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& x, const Candidate& y) { return x.iou > y.iou; });
+    std::vector<bool> box_used(boxes.size(), false);
+    std::vector<bool> track_used(active_tracks.size(), false);
+    for (const auto& c : candidates) {
+        if (box_used[c.box] || track_used[c.track]) {
+            continue;
+        }
+        box_used[c.box] = true;
+        track_used[c.track] = true;
+
+        Track& track = active_tracks[c.track];
+        const Detection& det = boxes[c.box];
+        const cv::Rect box = det.get_bounding_boxes()->front();
+        track.last_bbox = box;
+        track.last_center = box_center(box);
+        track.trajectory.push_back(track.last_center);
+        if (track.trajectory.size() > kMaxTrajectoryPoints) {
+            track.trajectory.erase(track.trajectory.begin());
+        }
+        track.frames_since_last_detection = 0;
+        track.total_detections_in_track++;
+        track.last_detection_time = current_time;
+        auto& stats = track.class_votes[det.get_labels()->front()];
+        stats.total_confidence += det.get_confidences()->front();
+        stats.detection_count++;
+        track.detections_in_track.push_back(det);
+    }
+
+    std::vector<Detection> unassociated;
+    for (size_t b = 0; b < boxes.size(); ++b) {
+        if (!box_used[b]) {
+            unassociated.push_back(boxes[b]);
         }
     }
-    
-    create_new_tracks(unassociated_detections, current_time);
+    create_new_tracks(unassociated, current_time);
 }
 
 void ObjectTracker::create_new_tracks(
     const std::vector<Detection>& unassociated_detections,
     Timestamp current_time
 ) {
+    // Each entry holds exactly one box (see associate_detections_to_tracks).
     for (const auto& detection : unassociated_detections) {
-        auto bboxes = detection.get_bounding_boxes();
-        auto labels = detection.get_labels();
-        auto confidences = detection.get_confidences();
-        
-        if (bboxes.has_value() && labels.has_value() && confidences.has_value()) {
-            const auto& bbox_vec = bboxes.value();
-            const auto& label_vec = labels.value();
-            const auto& conf_vec = confidences.value();
-            
-            for (size_t i = 0; i < bbox_vec.size(); ++i) {
-                // Create new track
-                Track new_track(next_track_id++, bbox_vec[i], current_time);
-                new_track.total_detections_in_track = 1;
-                
-                // Add class vote
-                std::string class_name = i < label_vec.size() ? label_vec[i] : "unknown";
-                float confidence = i < conf_vec.size() ? conf_vec[i] : 0.0f;
-                
-                new_track.class_votes[class_name] = ClassStatistics();
-                new_track.class_votes[class_name].total_confidence = confidence;
-                new_track.class_votes[class_name].detection_count = 1;
-
-                // Record the detection as contributing to this new track
-                new_track.detections_in_track.push_back(detection);
-                
-                active_tracks.push_back(new_track);
-            }
-        }
+        Track new_track(next_track_id++, detection.get_bounding_boxes()->front(), current_time);
+        new_track.total_detections_in_track = 1;
+        auto& stats = new_track.class_votes[detection.get_labels()->front()];
+        stats.total_confidence = detection.get_confidences()->front();
+        stats.detection_count = 1;
+        new_track.detections_in_track.push_back(detection);
+        active_tracks.push_back(new_track);
     }
-}
-
-bool ObjectTracker::should_drop_track_for_path_length(Track& track, const cv::Point2f& new_center) {
-    float distance = calculate_distance(track.last_center, new_center);
-    
-    if (distance > max_path_length_threshold) {
-        // Reset track statistics but keep the track with new position
-        track.class_votes.clear();
-        track.total_detections_in_track = 0;
-        track.trajectory.clear();
-        track.trajectory.push_back(new_center);
-    track.detections_in_track.clear();
-    track.emitted_detections_count = 0; // allow consensus to be re-earned cleanly
-        return false; // Don't drop, but reset
-    }
-    
-    return false;
 }
 
 void ObjectTracker::increment_frames_without_detection() {
@@ -811,17 +794,20 @@ void ObjectTracker::remove_track(int track_id) {
     );
 }
 
-void ObjectTracker::mark_detections_emitted(int track_id, size_t new_total_emitted) {
-    for (auto & track : active_tracks) {
-        if (track.track_id == track_id) {
-            // Safety: clamp to size
-            if (new_total_emitted > track.detections_in_track.size()) {
-                new_total_emitted = track.detections_in_track.size();
-            }
-            track.emitted_detections_count = new_total_emitted;
-            break;
+std::vector<std::pair<Track, std::vector<Detection>>>
+ObjectTracker::take_unemitted_consensus_detections(int minimum_detections) {
+    // Hand out each detection of a consensus track exactly once; the live
+    // track keeps its statistics but drops the detections it has handed out.
+    std::vector<std::pair<Track, std::vector<Detection>>> result;
+    for (auto& track : active_tracks) {
+        if (!track.has_reached_consensus(minimum_detections) || track.detections_in_track.empty()) {
+            continue;
         }
+        std::vector<Detection> pending = std::move(track.detections_in_track);
+        track.detections_in_track.clear();
+        result.emplace_back(track, std::move(pending));
     }
+    return result;
 }
 
 float ObjectTracker::calculate_distance(const cv::Point2f& p1, const cv::Point2f& p2) const {
@@ -862,60 +848,28 @@ SingleClassSequenceDetector::~SingleClassSequenceDetector() = default;
 std::optional<DetectionEvent> SingleClassSequenceDetector::detect(
     std::shared_ptr<FrameEvent> frame_event
 ) {
-    // Delegate detection to base detector
     std::optional<DetectionEvent> base_result = base_detector->detect(frame_event);
-    
-    if (base_result.has_value()) {
-        std::vector<Detection> detections = base_result.value().get_detections();
-        
-        // Update tracker with new detections
-        tracker->update_tracks(detections, frame_event->get_timestamp());
-        
-        // Store detections by track ID for consensus processing
-        for (const auto& detection : detections) {
-            // In a more sophisticated implementation, you would map detections back to track IDs
-            // For now, we'll process consensus tracks independently
-        }
+    // Update even without detections, so tracks age and are pruned.
+    tracker->update_tracks(
+        base_result.has_value() ? base_result->get_detections() : std::vector<Detection>{},
+        frame_event->get_timestamp());
+
+    // Emit every detection of a consensus track once (incrementally).
+    std::vector<Detection> consensus_detections;
+    for (const auto& [track, pending] : tracker->take_unemitted_consensus_detections(minimum_number_detections)) {
+        auto rewritten = rewrite_track_detections_to_consensus(pending, track, frame_event->get_timestamp());
+        consensus_detections.insert(consensus_detections.end(), rewritten.begin(), rewritten.end());
     }
-    
-    // Check for tracks that have reached consensus
-    std::vector<Track> consensus_tracks = tracker->get_tracks_with_consensus(minimum_number_detections);
-    
-    if (!consensus_tracks.empty()) {
-        // Incremental emission: only emit new detections not yet emitted per track
-        std::vector<Detection> incremental_consensus_detections;
-        for (const auto & track_snapshot : consensus_tracks) {
-            // track_snapshot is a copy; we need emitted_detections_count from the active track
-            size_t already_emitted = track_snapshot.emitted_detections_count; // copy has the value at snapshot time
-            if (already_emitted >= track_snapshot.detections_in_track.size()) {
-                continue; // nothing new
-            }
-            // Slice of new detections
-            std::vector<Detection> new_slice(
-                track_snapshot.detections_in_track.begin() + static_cast<long>(already_emitted),
-                track_snapshot.detections_in_track.end()
-            );
-            auto rewritten = rewrite_track_detections_to_consensus(new_slice, track_snapshot, frame_event->get_timestamp());
-            if (!rewritten.empty()) {
-                incremental_consensus_detections.insert(incremental_consensus_detections.end(), rewritten.begin(), rewritten.end());
-                // Mark emitted in live tracker
-                tracker->mark_detections_emitted(track_snapshot.track_id, track_snapshot.detections_in_track.size());
-            }
-        }
-        if (!incremental_consensus_detections.empty()) {
-            return DetectionEvent(
-                frame_event->get_timestamp(),
-                incremental_consensus_detections
-            );
-        }
+    if (consensus_detections.empty()) {
+        return std::nullopt;
     }
-    
-    return std::nullopt;
+    return DetectionEvent(frame_event->get_timestamp(), consensus_detections);
 }
+
 std::vector<Detection> SingleClassSequenceDetector::rewrite_track_detections_to_consensus(
     const std::vector<Detection>& track_detections,
     const Track& consensus_track,
-    Timestamp timestamp
+    Timestamp
 ) {
     std::vector<Detection> rewritten;
     const std::string cls = consensus_track.get_most_likely_class();
@@ -923,30 +877,21 @@ std::vector<Detection> SingleClassSequenceDetector::rewrite_track_detections_to_
     auto meta_data = create_consensus_metadata(consensus_track);
 
     for (const auto& det : track_detections) {
-        // Prefer original frame_event/timestamp to reflect per-frame detection
-        Timestamp det_ts = det.get_timestamp();
-        auto det_frame_evt = det.get_frame_event();
-
-        Detection consensus_detection(
-            det_ts,
-            det_frame_evt,
+        // Keep each frame's own box and timestamp; only the class and
+        // confidence are replaced by the track's consensus.
+        const cv::Rect box = det.get_bounding_boxes()->front();
+        rewritten.emplace_back(
+            det.get_timestamp(),
+            det.get_frame_event(),
             std::vector<std::string>{cls},
             std::vector<float>{mean_conf},
-            std::vector<cv::Rect>{consensus_track.last_bbox},
-            std::vector<int>{consensus_track.last_bbox.area()},
+            std::vector<cv::Rect>{box},
+            std::vector<int>{box.area()},
             meta_data,
             std::vector<std::string>{consensus_track.track_uuid}
         );
-        rewritten.push_back(consensus_detection);
     }
     return rewritten;
-}
-
-void SingleClassSequenceDetector::cleanup_completed_tracks(const std::vector<Track>& consensus_tracks) {
-    // Remove tracks that have reached consensus from active tracking
-    for (const auto& consensus_track : consensus_tracks) {
-        tracker->remove_track(consensus_track.track_id);
-    }
 }
 
 std::optional<std::map<std::string, std::string>> 
@@ -985,107 +930,74 @@ MotionActivatedDetector::MotionActivatedDetector(
 
 MotionActivatedDetector::~MotionActivatedDetector() = default;
 
+namespace {
+// Copy detections, adding activation metadata and keeping all other fields
+// (including track UUIDs, which downstream recording relies on).
+void append_with_activation_meta(
+    std::vector<Detection>& out,
+    const DetectionEvent& result,
+    const std::map<std::string, std::string>& extra_meta
+) {
+    for (const auto& detection : result.get_detections()) {
+        std::map<std::string, std::string> meta = detection.get_meta_data().value_or(
+            std::map<std::string, std::string>{});
+        for (const auto& [k, v] : extra_meta) {
+            meta[k] = v;
+        }
+        out.emplace_back(
+            detection.get_timestamp(),
+            detection.get_frame_event(),
+            detection.get_labels(),
+            detection.get_confidences(),
+            detection.get_bounding_boxes(),
+            detection.get_detection_areas(),
+            meta,
+            detection.get_track_uuids()
+        );
+    }
+}
+}
+
 std::optional<DetectionEvent> MotionActivatedDetector::detect(
     std::shared_ptr<FrameEvent> frame_event
 ) {
-    // Always update frame history to keep recent frames available
-    update_frame_history(frame_event);
-    
-    // Check for motion detection
     std::optional<DetectionEvent> motion_result = motion_detector->detect(frame_event);
-    
+    std::vector<Detection> collected;
+    std::map<std::string, std::string> activation_meta;
+
     if (motion_result.has_value()) {
-        // Motion detected! Set up for secondary detection
+        const bool motion_onset = !motion_detected_recently;
         motion_detected_recently = true;
         slack_frames_remaining = slack_frames;
-        
-        // Process all accumulated frames through secondary detector
-        process_accumulated_frames();
-        
-        // Now process the current frame through secondary detector
-        std::optional<DetectionEvent> secondary_result = secondary_detector->detect(frame_event);
-        
-        if (secondary_result.has_value()) {
-            // Enhance metadata to indicate this was motion-activated
-            std::vector<Detection> enhanced_detections;
-            
-            for (const auto& detection : secondary_result.value().get_detections()) {
-                auto meta_data = detection.get_meta_data();
-                std::map<std::string, std::string> enhanced_meta;
-                
-                if (meta_data.has_value()) {
-                    enhanced_meta = meta_data.value();
-                }
-                
-                enhanced_meta["activation_type"] = "motion_triggered";
-                enhanced_meta["motion_detector_triggered"] = "true";
-                
-                Detection enhanced_detection(
-                    detection.get_timestamp(),
-                    detection.get_frame_event(),
-                    detection.get_labels(),
-                    detection.get_confidences(),
-                    detection.get_bounding_boxes(),
-                    detection.get_detection_areas(),
-                    enhanced_meta
-                );
-                
-                enhanced_detections.push_back(enhanced_detection);
-            }
-            
-            return DetectionEvent(
-                frame_event->get_timestamp(),
-                enhanced_detections
-            );
+        activation_meta = {{"activation_type", "motion_triggered"},
+                           {"motion_detector_triggered", "true"}};
+        if (motion_onset) {
+            // Give the secondary detector the frames just before the motion
+            // started, once per motion event (not on every motion frame).
+            collected = process_accumulated_frames(activation_meta);
         }
     } else if (motion_detected_recently && slack_frames_remaining > 0) {
         // No motion this frame, but we're still in the slack period
         slack_frames_remaining--;
-        
-        // Continue processing frames through secondary detector
-        std::optional<DetectionEvent> secondary_result = secondary_detector->detect(frame_event);
-        
-        if (secondary_result.has_value()) {
-            // Enhance metadata to indicate this was motion-activated (slack period)
-            std::vector<Detection> enhanced_detections;
-            
-            for (const auto& detection : secondary_result.value().get_detections()) {
-                auto meta_data = detection.get_meta_data();
-                std::map<std::string, std::string> enhanced_meta;
-                
-                if (meta_data.has_value()) {
-                    enhanced_meta = meta_data.value();
-                }
-                
-                enhanced_meta["activation_type"] = "motion_triggered_slack";
-                enhanced_meta["slack_frames_remaining"] = std::to_string(slack_frames_remaining);
-                
-                Detection enhanced_detection(
-                    detection.get_timestamp(),
-                    detection.get_frame_event(),
-                    detection.get_labels(),
-                    detection.get_confidences(),
-                    detection.get_bounding_boxes(),
-                    detection.get_detection_areas(),
-                    enhanced_meta
-                );
-                
-                enhanced_detections.push_back(enhanced_detection);
-            }
-            
-            return DetectionEvent(
-                frame_event->get_timestamp(),
-                enhanced_detections
-            );
-        }
-        
-        // Reset motion state if slack period expired
-        if (slack_frames_remaining == 0) {
-            reset_motion_state();
-        }
+        activation_meta = {{"activation_type", "motion_triggered_slack"},
+                           {"slack_frames_remaining", std::to_string(slack_frames_remaining)}};
+    } else {
+        // Idle: only remember the frame for a later motion onset.
+        update_frame_history(frame_event);
+        return std::nullopt;
     }
-    
-    return std::nullopt;
+
+    std::optional<DetectionEvent> secondary_result = secondary_detector->detect(frame_event);
+    if (secondary_result.has_value()) {
+        append_with_activation_meta(collected, secondary_result.value(), activation_meta);
+    }
+    if (!motion_result.has_value() && slack_frames_remaining == 0) {
+        reset_motion_state();
+    }
+    if (collected.empty()) {
+        return std::nullopt;
+    }
+    return DetectionEvent(frame_event->get_timestamp(), collected);
 }
 
 void MotionActivatedDetector::update_frame_history(std::shared_ptr<FrameEvent> frame_event) {
@@ -1097,14 +1009,20 @@ void MotionActivatedDetector::update_frame_history(std::shared_ptr<FrameEvent> f
     }
 }
 
-void MotionActivatedDetector::process_accumulated_frames() {
-    // Process all frames in history through secondary detector
-    // This ensures the secondary detector has context from before motion was detected
+std::vector<Detection> MotionActivatedDetector::process_accumulated_frames(
+    const std::map<std::string, std::string>& activation_meta
+) {
+    // Run the frames buffered while idle through the secondary detector and
+    // keep what it finds (a sequence detector may reach consensus here).
+    std::vector<Detection> collected;
     for (const auto& historical_frame : frame_history) {
-        // Process but don't emit results from historical frames
-        // This builds up internal state in the secondary detector
-        secondary_detector->detect(historical_frame);
+        auto result = secondary_detector->detect(historical_frame);
+        if (result.has_value()) {
+            append_with_activation_meta(collected, result.value(), activation_meta);
+        }
     }
+    frame_history.clear();
+    return collected;
 }
 
 void MotionActivatedDetector::reset_motion_state() {
