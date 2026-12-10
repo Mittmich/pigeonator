@@ -1,4 +1,6 @@
 #include "detection.hpp"
+#include "logger.hpp"
+#include "onnx_info.hpp"
 #include <opencv2/core/cuda.hpp>
 #include <string>
 #include <iostream>
@@ -219,10 +221,12 @@ BirdDetectorYolov5::BirdDetectorYolov5(
     float confidence_threshold,
     float iou_threshold,
     std::chrono::seconds max_delay,
-    int threshold_area
+    int threshold_area,
+    bool prefer_fp16
 ) : Detector({EventType::NEW_FRAME}, image_store),
     model_path(model_path),
     image_size(image_size),
+    prefer_fp16(prefer_fp16),
     confidence_threshold(confidence_threshold),
     iou_threshold(iou_threshold),
     max_delay(max_delay),
@@ -241,17 +245,42 @@ void BirdDetectorYolov5::load_model() {
             throw std::runtime_error("Failed to load ONNX model from: " + model_path);
         }
         
+        // A model exported with a fixed input size only works at that size.
+        const std::optional<cv::Size> model_size = onnx_input_size(model_path);
+        if (model_size) {
+            if (!image_size.empty() && image_size != *model_size) {
+                std::cerr << "Model " << model_path << " expects " << model_size->width << "x"
+                          << model_size->height << " input; ignoring requested " << image_size.width
+                          << "x" << image_size.height << std::endl;
+            }
+            image_size = *model_size;
+        } else if (image_size.empty()) {
+            image_size = cv::Size(kDefaultInputSize, kDefaultInputSize);
+        }
+
         // Use GPU only if OpenCV was built with CUDA and a device exists
+        std::string target_name;
         if (cv::cuda::getCudaEnabledDeviceCount() > 0) {
             net.setPreferableBackend(cv::dnn::DNN_BACKEND_CUDA);
             net.setPreferableTarget(cv::dnn::DNN_TARGET_CUDA);
+            target_name = "cuda";
         } else {
             net.setPreferableBackend(cv::dnn::DNN_BACKEND_OPENCV);
-            net.setPreferableTarget(cv::dnn::DNN_TARGET_CPU);
+#if defined(__aarch64__) || defined(__arm64__)
+            // FP16 convolutions need ARMv8.2 (Pi 5; not Pi 4) and an OpenCV
+            // built with __arm64__ defined on Linux (conan/profiles/linux-armv8);
+            // otherwise OpenCV logs a warning and stays on FP32.
+            use_fp16 = prefer_fp16;
+#endif
+            net.setPreferableTarget(use_fp16 ? cv::dnn::DNN_TARGET_CPU_FP16 : cv::dnn::DNN_TARGET_CPU);
+            target_name = use_fp16 ? "cpu_fp16" : "cpu";
         }
-        
+
         model_loaded = true;
         std::cout << "YOLOv5 model loaded successfully from: " << model_path << std::endl;
+        log_event("INFO", "detector_configured",
+                  model_path + " input=" + std::to_string(image_size.width) + "x" +
+                  std::to_string(image_size.height) + " target=" + target_name);
         
         // Try to load class names from model metadata
         load_class_names_from_model();

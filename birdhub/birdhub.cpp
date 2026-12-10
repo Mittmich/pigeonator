@@ -76,6 +76,9 @@ int main(int argc, char** argv) {
         ->check([](const std::string& value) {
             return pixfmt::from_name(value).has_value() ? std::string() : "unknown pixel format: " + value;
         });
+    bool fp32_inference = false;
+    app.add_flag("--fp32", fp32_inference,
+                 "Run bird detection in FP32 instead of FP16 on 64-bit ARM");
 
     // ─── record ────────────────────────────────────────────────────────────
     auto* rec = app.add_subcommand("record", "Recording commands");
@@ -106,7 +109,7 @@ int main(int argc, char** argv) {
     birds_cmd->add_option("outputdir", birds_outdir, "Output directory")->required();
     birds_cmd->add_option("--fps", birds_fps)->default_val(10);
     birds_cmd->add_option("--slack", birds_slack, "Post-event slack frames")->default_val(100);
-    birds_cmd->add_option("--model", birds_model, "Path to ONNX model")->default_val("weights/bh_v1.onnx");
+    birds_cmd->add_option("--model", birds_model, "Path to ONNX model")->default_val("weights/bh_v4_320.onnx");
     birds_cmd->add_option("--minimum_detections", birds_min_detections, "Min detections for consensus")->default_val(20);
 
     // ─── deter ─────────────────────────────────────────────────────────────
@@ -127,7 +130,7 @@ int main(int argc, char** argv) {
     deter_cmd->add_option("--target_classes", deter_target_classes, "Comma-separated target classes")->default_val("Pigeon,Crow");
     deter_cmd->add_option("--fps", deter_fps)->default_val(10);
     deter_cmd->add_option("--slack", deter_slack, "Post-event slack frames")->default_val(100);
-    deter_cmd->add_option("--model", deter_model, "Path to ONNX model")->default_val("weights/bh_v3.onnx");
+    deter_cmd->add_option("--model", deter_model, "Path to ONNX model")->default_val("weights/bh_v4_320.onnx");
     deter_cmd->add_option("--effector", deter_effector, "Effector type: mock or sound")->default_val("mock");
     deter_cmd->add_option("--sound_path", deter_sound_path, "Sound file for SoundEffector")->default_val("sounds/crow_1.mp3");
     deter_cmd->add_option("--sound_volume", deter_sound_volume, "Speaker volume in percent (ALSA Master)")->default_val(90);
@@ -186,7 +189,8 @@ int main(int argc, char** argv) {
             image_store, 20, 21, 5, 1000, 1, std::chrono::seconds(2)
         );
         auto bird_detector = std::make_shared<BirdDetectorYolov5>(
-            image_store, birds_model
+            image_store, birds_model, cv::Size(), 0.25f, 0.45f,
+            std::chrono::seconds(10), 50, !fp32_inference
         );
         auto sequence_detector = std::make_shared<SingleClassSequenceDetector>(
             bird_detector, image_store, birds_min_detections
@@ -216,8 +220,8 @@ int main(int argc, char** argv) {
             image_store, 20, 21, 5, deter_motion_th_area, 1, std::chrono::seconds(2)
         );
         auto bird_detector = std::make_shared<BirdDetectorYolov5>(
-            image_store, deter_model, cv::Size(640, 640), 0.6f, 0.45f,
-            std::chrono::seconds(2), deter_motion_th_area
+            image_store, deter_model, cv::Size(), 0.6f, 0.45f,
+            std::chrono::seconds(2), deter_motion_th_area, !fp32_inference
         );
         // Same chain as the Python MotionActivatedSingleClassDetector: YOLO
         // only runs while there is motion (plus slack frames), and a class is

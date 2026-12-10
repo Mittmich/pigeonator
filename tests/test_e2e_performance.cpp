@@ -99,7 +99,7 @@ TEST_CASE("Performance - full detection pipeline throughput") {
         image_store, 24, 21, 5, 100, 0, std::chrono::seconds(100));
 
     auto bird_detector = std::make_shared<BirdDetectorYolov5>(
-        image_store, "weights/bh_v3.onnx", cv::Size(640, 640),
+        image_store, "weights/bh_v4_320.onnx", cv::Size(), // the model fixes the input size
         0.25f, 0.45f, std::chrono::seconds(500), 50);
 
     auto motion_activated_detector = std::make_shared<MotionActivatedDetector>(
@@ -159,7 +159,7 @@ TEST_CASE("Performance - bird detector only throughput") {
 
     // Create detector (not wired into event pipeline)
     BirdDetectorYolov5 detector(
-        image_store, "weights/bh_v3.onnx", cv::Size(640, 640),
+        image_store, "weights/bh_v4_320.onnx", cv::Size(), // the model fixes the input size
         0.25f, 0.45f, std::chrono::seconds(500), 1);
 
     // Run inference on every frame in a tight loop, cycling through frames

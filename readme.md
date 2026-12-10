@@ -17,7 +17,13 @@ cmake -S . -B build -G Ninja \
 cmake --build build
 ```
 
-The first `conan install` builds OpenCV and its codecs from source and takes a while.
+The first `conan install` builds OpenCV and its codecs from source and takes a while
+(about 50 minutes on a Raspberry Pi 5).
+
+On 64-bit ARM Linux (Raspberry Pi) add `-pr:h conan/profiles/linux-armv8` to
+`conan install`. It builds OpenCV so that bird detection can run in FP16
+(about 1.3x faster on a Pi 5, same detections); see the comments in the profile.
+Without it, detection runs in FP32.
 
 ## Tests
 
@@ -36,6 +42,19 @@ ctest --test-dir build --output-on-failure   # unit tests (run from the repo roo
 
 `<device>` is a camera index (`0`), a V4L2 device (`/dev/video0`, Linux only) or a stream URL.
 Run `./build/pgn --help` for all commands and options.
+
+### Bird detection model
+
+`deter` and `record birds` use `weights/bh_v4_320.onnx` (YOLOv5s at 320x320, classes in
+`weights/bh_v4_320_classes.txt`); pick another with `--model`. The input size is
+read from the ONNX file. On 64-bit ARM, detection runs in FP16 where the CPU and
+OpenCV build support it (logged as `detector_configured ... target=cpu_fp16`);
+`--fp32` turns that off.
+
+| Model | Input | Test set mAP@0.5 | Pi 5 inference (FP32 / FP16) |
+|---|---|---|---|
+| `bh_v3.onnx` | 640 | 0.867 | ~350–400 ms / ~325 ms |
+| `bh_v4_320.onnx` | 320 | 0.939 | ~93 ms / ~72 ms |
 
 ### Cameras on Linux
 
@@ -57,3 +76,30 @@ chose are logged as `camera_configured`. List what a device offers with
   ```
   Under `libcamerify` the camera usually appears as `/dev/video0`. If `auto`
   fails, try `--pixel_format bgr24` or `--pixel_format yuv420`.
+
+## Training the detection model
+
+The model is trained with the `yolov5` submodule on a Roboflow export in the
+"YOLOv5 PyTorch" format, unpacked to `train_model/dataset_v9/` (not in git;
+set `path:` in its `data.yaml` to that folder). `train_model/run_yolov5.py` runs
+the June 2024 yolov5 scripts with current NumPy and PyTorch, including on Apple
+GPUs (`--device mps`):
+
+```sh
+git submodule update --init yolov5
+python3 -m venv env && env/bin/pip install -r yolov5/requirements.txt "setuptools<81" onnxscript onnxruntime
+cd train_model
+../env/bin/python run_yolov5.py train.py --data dataset_v9/data.yaml --weights yolov5s.pt \
+    --img 320 --epochs 150 --batch 32 --freeze 10 --device mps --cache ram --name v9_320
+../env/bin/python run_yolov5.py export.py --weights ../yolov5/runs/train/v9_320/weights/best.pt \
+    --imgsz 320 --include onnx
+../env/bin/python run_yolov5.py val.py --weights ../yolov5/runs/train/v9_320/weights/best.onnx \
+    --img 320 --data dataset_v9/data.yaml --task test
+```
+
+The exporter may write the weights to a separate `best.onnx.data`; OpenCV needs
+a single file:
+
+```sh
+../env/bin/python -c "import onnx; onnx.save(onnx.load('best.onnx'), 'model.onnx', save_as_external_data=False)"
+```

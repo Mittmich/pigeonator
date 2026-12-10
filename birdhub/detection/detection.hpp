@@ -72,22 +72,37 @@ private:
 
 class BirdDetectorYolov5 : public Detector {
 public:
+    // image_size: the model's input size. Empty (the default) takes it from
+    // the ONNX file; a model with a fixed input size always uses its own.
+    // prefer_fp16: on 64-bit ARM, run convolutions in FP16 (about 1.3x
+    // faster on a Raspberry Pi 5, same detections). OpenCV falls back to
+    // FP32 by itself if the CPU or the OpenCV build cannot do FP16.
     BirdDetectorYolov5(
         std::shared_ptr<ImageStore> image_store,
         const std::string& model_path,
-        cv::Size image_size = cv::Size(640, 640),
+        cv::Size image_size = cv::Size(),
         float confidence_threshold = 0.25f,
         float iou_threshold = 0.45f,
         std::chrono::seconds max_delay = std::chrono::seconds(10),
-        int threshold_area = 50
+        int threshold_area = 50,
+        bool prefer_fp16 = true
     );
     ~BirdDetectorYolov5();
     std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) override;
+
+    // The input size frames are resized to.
+    cv::Size input_size() const { return image_size; }
+    // Whether FP16 inference was requested (OpenCV may still fall back).
+    bool fp16_requested() const { return use_fp16; }
+
+    static constexpr int kDefaultInputSize = 640;
 
 private:
     std::string model_path;
     cv::dnn::Net net;
     cv::Size image_size;
+    bool prefer_fp16;
+    bool use_fp16 = false;
     float confidence_threshold;
     float iou_threshold;
     std::chrono::seconds max_delay;

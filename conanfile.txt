@@ -9,6 +9,16 @@ nlohmann_json/3.11.3
 # the ffmpeg recipe links a libwebp target the libwebp package no longer
 # exports, which breaks OpenCV's configure; WebP is not needed for video
 ffmpeg/*:with_libwebp=False
+# pgn runs headless and plays sound through the system ffplay: no window
+# backends, hardware decoders, X11 capture or PulseAudio output. These would
+# otherwise need X11/VA-API/VDPAU dev packages installed with sudo on Linux.
+opencv/*:with_wayland=False
+ffmpeg/*:with_vaapi=False
+ffmpeg/*:with_vdpau=False
+ffmpeg/*:with_xcb=False
+ffmpeg/*:with_xlib=False
+ffmpeg/*:with_pulse=False
+ffmpeg/*:with_programs=False
 # needed for https:// birdhub servers
 cpp-httplib/*:with_openssl=True
 
