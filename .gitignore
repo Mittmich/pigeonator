@@ -23,3 +23,5 @@ vcpkg_installed/*
 .DS_Store
 build-tsan/*
 train_model/*.log
+
+*.log
