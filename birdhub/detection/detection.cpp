@@ -450,6 +450,13 @@ void BirdDetectorYolov5::apply_nms(std::vector<cv::Rect>& boxes,
     class_ids = nms_class_ids;
 }
 
+InferenceStats BirdDetectorYolov5::take_stats() {
+    std::lock_guard<std::mutex> lock(stats_mutex);
+    InferenceStats taken = stats;
+    stats = InferenceStats{};
+    return taken;
+}
+
 std::optional<DetectionEvent> BirdDetectorYolov5::detect(std::shared_ptr<FrameEvent> frame_event) {
     if (!model_loaded) {
         std::cerr << "YOLOv5 model not loaded" << std::endl;
@@ -458,6 +465,8 @@ std::optional<DetectionEvent> BirdDetectorYolov5::detect(std::shared_ptr<FrameEv
     
     // Check if frame is delayed
     if (frame_event->get_timestamp() < std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()) - max_delay) {
+        std::lock_guard<std::mutex> lock(stats_mutex);
+        stats.skipped_stale++;
         return std::nullopt;
     }
     
@@ -477,7 +486,16 @@ std::optional<DetectionEvent> BirdDetectorYolov5::detect(std::shared_ptr<FrameEv
     
     // Run inference
     std::vector<cv::Mat> outputs;
+    const auto inference_start = std::chrono::steady_clock::now();
     net.forward(outputs, net.getUnconnectedOutLayersNames());
+    const double inference_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - inference_start).count();
+    {
+        std::lock_guard<std::mutex> lock(stats_mutex);
+        stats.inferences++;
+        stats.total_ms += inference_ms;
+        stats.max_ms = std::max(stats.max_ms, inference_ms);
+    }
     
     // Extract detections
     std::vector<float> confidences;

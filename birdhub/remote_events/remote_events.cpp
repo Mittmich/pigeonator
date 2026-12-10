@@ -39,7 +39,7 @@ static int run_and_wait(const std::vector<std::string>& args) {
 
 // Naive local time, like the Python client (datetime.now().strftime): the
 // server stores timestamps without a time zone.
-static std::string timestamp_to_iso8601(const Timestamp& ts) {
+std::string timestamp_to_iso8601(const Timestamp& ts) {
     std::time_t t = std::chrono::system_clock::to_time_t(ts);
     std::tm tm_buf{};
 #ifdef _WIN32
@@ -52,17 +52,32 @@ static std::string timestamp_to_iso8601(const Timestamp& ts) {
     return oss.str();
 }
 
-// Parse "https://host:port" or "http://host:port" into usable parts — kept for
-// future use extracting path prefixes if needed.
+ServerAddress split_server_address(const std::string& address) {
+    // httplib::Client takes scheme://host[:port] and ignores any path, so a
+    // server behind a prefix (https://example.org/api) needs the path put in
+    // front of every request.
+    const auto scheme_end = address.find("://");
+    const auto host_start = scheme_end == std::string::npos ? 0 : scheme_end + 3;
+    const auto path_start = address.find('/', host_start);
+    if (path_start == std::string::npos) {
+        return {address, ""};
+    }
+    std::string base_path = address.substr(path_start);
+    while (!base_path.empty() && base_path.back() == '/') {
+        base_path.pop_back();
+    }
+    return {address.substr(0, path_start), base_path};
+}
 
-// Execute fn(client) using the scheme_host_port form of httplib::Client.
+// Execute fn(client, base_path); request paths go after base_path.
 static bool with_client(const std::string& server_address,
                          const std::string& user,
                          const std::string& password,
                          bool verify_ssl,
-                         std::function<bool(httplib::Client&)> fn)
+                         std::function<bool(httplib::Client&, const std::string&)> fn)
 {
-    httplib::Client cli(server_address);
+    const ServerAddress address = split_server_address(server_address);
+    httplib::Client cli(address.scheme_host_port);
 #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
     cli.enable_server_certificate_verification(verify_ssl);
 #else
@@ -75,7 +90,21 @@ static bool with_client(const std::string& server_address,
     cli.set_connection_timeout(5);
     cli.set_read_timeout(10);
 
-    return fn(cli);
+    return fn(cli, address.base_path);
+}
+
+bool post_json(const ServerConnection& server, const std::string& path, const std::string& body,
+               const std::string& who) {
+    return with_client(server.address, server.user, server.password, server.verify_ssl,
+        [&](httplib::Client& cli, const std::string& base) {
+            auto res = cli.Post(base + path, body, "application/json");
+            if (!res || res->status >= 400) {
+                std::cerr << "[" << who << "] POST " << base + path << " failed: "
+                          << (res ? std::to_string(res->status) : "no response") << "\n";
+                return false;
+            }
+            return true;
+        });
 }
 
 // ─── EventDispatcher ─────────────────────────────────────────────────────────
@@ -108,7 +137,13 @@ void EventDispatcher::start() {
 }
 
 void EventDispatcher::stop() {
-    if (!running.exchange(false)) return;
+    {
+        // Under the lock the worker waits with: otherwise the flag can change
+        // between the worker checking it and going to sleep, the notify is
+        // lost and join() waits forever.
+        std::lock_guard<std::mutex> lock(pending_mutex);
+        if (!running.exchange(false)) return;
+    }
     pending_cv.notify_all();
     if (worker.joinable()) worker.join();
 }
@@ -182,18 +217,7 @@ void EventDispatcher::send_detection(std::shared_ptr<DetectionEvent> event) {
         })}
     };
 
-    std::string path = "/detections/";
-    bool ok = with_client(server_address, user, password, verify_ssl,
-        [&](httplib::Client& cli) {
-            auto res = cli.Post(path, body.dump(), "application/json");
-            if (!res || res->status >= 400) {
-                std::cerr << "[EventDispatcher] POST /detections/ failed: "
-                          << (res ? std::to_string(res->status) : "no response") << "\n";
-                return false;
-            }
-            return true;
-        });
-    (void)ok;
+    post_json({server_address, user, password, verify_ssl}, "/detections/", body.dump(), "EventDispatcher");
 }
 
 void EventDispatcher::send_recording_stopped(std::shared_ptr<RecordingStoppedEvent> event) {
@@ -224,10 +248,11 @@ void EventDispatcher::send_recording_stopped(std::shared_ptr<RecordingStoppedEve
         {"file", file_bytes, filename, "video/mp4"},
     };
 
-    bool ok = with_client(server_address, user, password, verify_ssl, [&](httplib::Client& cli) {
-        auto res = cli.Post("/recordings/", items);
+    bool ok = with_client(server_address, user, password, verify_ssl,
+                          [&](httplib::Client& cli, const std::string& base) {
+        auto res = cli.Post(base + "/recordings/", items);
         if (!res || res->status >= 400) {
-            std::cerr << "[EventDispatcher] POST /recordings/ failed: "
+            std::cerr << "[EventDispatcher] POST " << base << "/recordings/ failed: "
                       << (res ? std::to_string(res->status) : "no response") << "\n";
             return false;
         }
@@ -250,14 +275,5 @@ void EventDispatcher::send_effector_action(std::shared_ptr<EffectorActionEvent> 
         {"detection_timestamp", timestamp_to_iso8601(detection_time)},
         {"action_timestamp", timestamp_to_iso8601(event->get_timestamp())},
     };
-    bool ok = with_client(server_address, user, password, verify_ssl, [&](httplib::Client& cli) {
-        auto res = cli.Post("/effectorAction/", body.dump(), "application/json");
-        if (!res || res->status >= 400) {
-            std::cerr << "[EventDispatcher] POST /effectorAction/ failed: "
-                      << (res ? std::to_string(res->status) : "no response") << "\n";
-            return false;
-        }
-        return true;
-    });
-    (void)ok;
+    post_json({server_address, user, password, verify_ssl}, "/effectorAction/", body.dump(), "EventDispatcher");
 }

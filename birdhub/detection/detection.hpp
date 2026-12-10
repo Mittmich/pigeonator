@@ -9,8 +9,18 @@
 #include <memory>
 #include <deque>
 #include <atomic>
+#include <mutex>
 
 #pragma once
+
+// Work done by a YOLO detector since the last take_stats() call.
+struct InferenceStats {
+    uint64_t inferences = 0;
+    double total_ms = 0.0;
+    double max_ms = 0.0;
+    // frames dropped because they were older than max_delay
+    uint64_t skipped_stale = 0;
+};
 
 // add detector base class, inheriting from Subscriber
 
@@ -27,6 +37,8 @@ public:
     void set_event_queue(std::shared_ptr<EventQueue> event_queue) override;
     void notify(std::shared_ptr<Event> event) override;
     virtual std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) = 0;
+    // Frames waiting to be processed: grows when detection is slower than the camera.
+    size_t backlog() const { return event_read_queue.size(); }
 
 protected:
     std::shared_ptr<EventQueue> event_write_queue;
@@ -94,6 +106,8 @@ public:
     cv::Size input_size() const { return image_size; }
     // Whether FP16 inference was requested (OpenCV may still fall back).
     bool fp16_requested() const { return use_fp16; }
+    // Returns the statistics gathered since the previous call and resets them.
+    InferenceStats take_stats();
 
     static constexpr int kDefaultInputSize = 640;
 
@@ -103,6 +117,8 @@ private:
     cv::Size image_size;
     bool prefer_fp16;
     bool use_fp16 = false;
+    std::mutex stats_mutex;
+    InferenceStats stats;
     float confidence_threshold;
     float iou_threshold;
     std::chrono::seconds max_delay;
