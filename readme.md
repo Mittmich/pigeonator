@@ -1,6 +1,25 @@
 # Pigeonator
 
-WIP -> porting to C++.
+Pigeonator deters pigeons by friendly means, such as playing a sound recording.
+It finds them with a YOLOv5 object detector trained specifically for pigeons and
+other birds. It is written in C++ and runs on a Raspberry Pi with its camera
+module; it used to be a Python project.
+
+In the following video, you can see pigeonator in action, detecting a pigeon and
+playing a recorded window knocking sound that causes the pigeon to fly away:
+
+https://github.com/Mittmich/pigeonator/assets/29502987/ac47c2f7-e768-4a52-a34e-1f839ba1b0da
+
+## Detection logic
+
+To save compute, `deter` detects in two stages. A simple motion detector runs on
+every frame. Only while it sees motion (and for `--slack` frames after) are the
+frames passed to the YOLOv5 bird detector. A bird is reported once the same
+bird has been detected `--minimum_detections` times. A report of one of the
+`--target_classes` (default `Pigeon,Crow`) triggers the effector, such as the
+sound, at most once per cooldown, and starts a recording of the event with the
+detections drawn in. Detections, effector activations and recordings can be
+sent to a [birdhub server](https://github.com/Mittmich/birdhub-server).
 
 ## Building
 
@@ -132,6 +151,9 @@ less than half the requested fps or the CPU is throttled (each at most every
 stop. The device is named after the host unless `--device_name` is given.
 
 ## Training the detection model
+
+The models recognise blue tits, crows, pigeons and sparrows. The training data is
+on Roboflow: https://universe.roboflow.com/michael-mitter-6ffsp/pigeonator
 
 The model is trained with the `yolov5` submodule on a Roboflow export in the
 "YOLOv5 PyTorch" format, unpacked to `train_model/dataset_v9/` (not in git;
