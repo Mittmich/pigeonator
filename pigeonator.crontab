@@ -1,0 +1,9 @@
+# Template crontab for the Raspberry Pi: install with `crontab -e` and paste the
+# line below, or `crontab pigeonator.crontab` if the user has no other entries.
+#
+# Every 5 minutes pigeonator.sh starts pgn if it is day and stops it if it is
+# night (sunwait decides, from PGN_LATITUDE/PGN_LONGITUDE in ~/pigeonator/.env).
+# It does nothing when pgn is already in the right state, and also brings pgn
+# back after a reboot or a crash. Comment the line out to stop pgn for good;
+# otherwise a manual `pigeonator.sh stop` by day is undone within 5 minutes.
+*/5 * * * * $HOME/pigeonator/pigeonator.sh auto >> $HOME/pigeonator/logs/cron.log 2>&1

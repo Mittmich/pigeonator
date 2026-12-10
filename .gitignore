@@ -9,6 +9,7 @@ birdhub.egg-info/*
 .vscode
 logs/*
 build/*
+build-debug/*
 *.jpg
 train_model/dataset_v8/*
 train_model/wandb/*
@@ -16,4 +17,11 @@ env/*
 train_model/dataset_v9/*
 env/*
 *.mp4
+birdhub-python/*
+tests-python/*
+vcpkg_installed/*
+.DS_Store
+build-tsan/*
+train_model/*.log
+
 *.log

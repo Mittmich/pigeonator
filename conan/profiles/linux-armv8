@@ -1,0 +1,13 @@
+# Host profile for 64-bit ARM Linux (Raspberry Pi 4/5):
+#   conan install . -pr:h conan/profiles/linux-armv8 --build=missing ...
+include(default)
+
+[conf]
+# OpenCV's DNN only offers DNN_TARGET_CPU_FP16 when __arm64__ is defined,
+# which only Apple's compilers do; GCC on Linux defines __aarch64__ instead
+# (still the case in OpenCV 4.12). These are the only two uses of the macro
+# in OpenCV. The FP16 kernels themselves are chosen at runtime, so a CPU
+# without FP16 arithmetic (Pi 4) still falls back to FP32.
+opencv/*:tools.build:defines=["__arm64__=1"]
+# give that OpenCV build its own package id instead of reusing the plain one
+tools.info.package_id:confs=["tools.build:defines"]
