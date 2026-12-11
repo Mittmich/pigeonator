@@ -3,6 +3,7 @@
 */
 
 #include "video.hpp"
+#include <sstream>
 #include "logger.hpp"
 #include <cerrno>
 #include <cstring>
@@ -339,8 +340,50 @@ cv::Mat fit_within(const cv::Mat& frame, const cv::Size& max_size) {
     return resized;
 }
 
+cv::Mat crop_fraction(const cv::Mat& frame, const cv::Rect2d& window) {
+    if (frame.empty() || window.width <= 0 || window.height <= 0) {
+        return frame;
+    }
+    const cv::Rect pixels(static_cast<int>(std::lround(window.x * frame.cols)),
+                          static_cast<int>(std::lround(window.y * frame.rows)),
+                          static_cast<int>(std::lround(window.width * frame.cols)),
+                          static_cast<int>(std::lround(window.height * frame.rows)));
+    const cv::Rect clamped = pixels & cv::Rect(0, 0, frame.cols, frame.rows);
+    return clamped.empty() ? frame : frame(clamped);
+}
+
+std::optional<cv::Rect2d> parse_crop(const std::string& text) {
+    std::stringstream in(text);
+    double values[4];
+    for (int i = 0; i < 4; ++i) {
+        std::string part;
+        if (!std::getline(in, part, ',')) return std::nullopt;
+        try {
+            size_t used = 0;
+            values[i] = std::stod(part, &used);
+            if (part.find_first_not_of(" ", used) != std::string::npos) return std::nullopt;
+        } catch (const std::exception&) {
+            return std::nullopt;
+        }
+    }
+    std::string rest;
+    if (std::getline(in, rest)) return std::nullopt;
+    const cv::Rect2d window(values[0], values[1], values[2], values[3]);
+    if (window.x < 0 || window.y < 0 || window.width <= 0 || window.height <= 0 ||
+        window.x + window.width > 1.0 + 1e-9 || window.y + window.height > 1.0 + 1e-9) {
+        return std::nullopt;
+    }
+    return window;
+}
+
 void Stream::enque_frame_token() {
-    cv::Mat frame = fit_within(cam_capture->getNextFrame(), max_frame_size);
+    cv::Mat captured = crop_fraction(cam_capture->getNextFrame(), crop);
+    cv::Mat frame = fit_within(captured, max_frame_size);
+    // A window that needed no scaling still points into the camera's frame,
+    // and is not continuous in memory; store a copy of its own.
+    if (frame.data == captured.data && !frame.isContinuous()) {
+        frame = frame.clone();
+    }
     if (frame.empty()) {
         return;
     }

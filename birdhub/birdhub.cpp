@@ -30,7 +30,19 @@ struct CameraOptions {
     int width = 640;
     int height = 480;
     std::string pixel_format = "auto";
+    // Window of the camera frame that is kept, as fractions; empty: all.
+    cv::Rect2d crop;
+    // Size frames are scaled down to; 0: width x height.
+    int frame_width = 0;
+    int frame_height = 0;
 };
+
+// Apply the crop and the frame size to a new stream.
+static void configure_stream(Stream& stream, const CameraOptions& options) {
+    stream.set_crop(options.crop);
+    stream.set_max_frame_size({options.frame_width > 0 ? options.frame_width : options.width,
+                               options.frame_height > 0 ? options.frame_height : options.height});
+}
 
 // Build a CameraCapture from a device string: a V4L2 device path (Linux), a
 // camera index or a stream URL.
@@ -92,6 +104,17 @@ int main(int argc, char** argv) {
         ->check([](const std::string& value) {
             return pixfmt::from_name(value).has_value() ? std::string() : "unknown pixel format: " + value;
         });
+    std::string crop_text;
+    app.add_option("--crop", crop_text,
+                   "Keep only this window of the camera frame: x,y,w,h as fractions, "
+                   "e.g. 0.21,0.22,0.74,0.56 (default: the whole frame)")
+        ->check([](const std::string& value) {
+            return parse_crop(value).has_value() ? std::string() : "expected x,y,w,h as fractions within 0..1: " + value;
+        });
+    app.add_option("--frame_width", camera_options.frame_width,
+                   "Width frames are scaled down to after cropping (default: --width)");
+    app.add_option("--frame_height", camera_options.frame_height,
+                   "Height frames are scaled down to after cropping (default: --height)");
     bool fp32_inference = false;
     app.add_flag("--fp32", fp32_inference,
                  "Run bird detection in FP32 instead of FP16 on 64-bit ARM");
@@ -171,13 +194,16 @@ int main(int argc, char** argv) {
         ->default_val(2.0);
 
     CLI11_PARSE(app, argc, argv);
+    if (!crop_text.empty()) {
+        camera_options.crop = parse_crop(crop_text).value();
+    }
 
     // ─── handle: record continuous ─────────────────────────────────────────
     if (*cont_cmd) {
         auto camera = make_camera(cont_device, camera_options, cont_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
-        stream.set_max_frame_size({camera_options.width, camera_options.height});
+        configure_stream(stream, camera_options);
         auto recorder = std::make_shared<ContinuousRecorder>(
             std::set<EventType>({EventType::NEW_FRAME}),
             image_store, cont_outdir, cv::Size(), cont_fps
@@ -193,7 +219,7 @@ int main(int argc, char** argv) {
         auto camera = make_camera(mot_device, camera_options, mot_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
-        stream.set_max_frame_size({camera_options.width, camera_options.height});
+        configure_stream(stream, camera_options);
         auto motion_detector = std::make_shared<MotionDetector>(
             image_store, 20, 21, 5, 1000, 1, std::chrono::seconds(5)
         );
@@ -213,7 +239,7 @@ int main(int argc, char** argv) {
         auto camera = make_camera(birds_device, camera_options, birds_fps);
         auto image_store = std::make_shared<ImageStore>(image_store_frames);
         auto stream = Stream(image_store, camera.get());
-        stream.set_max_frame_size({camera_options.width, camera_options.height});
+        configure_stream(stream, camera_options);
         auto motion_detector = std::make_shared<MotionDetector>(
             image_store, 20, 21, 5, 1000, 1, std::chrono::seconds(2)
         );
@@ -261,7 +287,7 @@ int main(int argc, char** argv) {
             auto camera = make_camera(deter_device, camera_options, deter_fps);
             auto image_store = std::make_shared<ImageStore>(image_store_frames);
             auto stream = Stream(image_store, camera.get());
-            stream.set_max_frame_size({camera_options.width, camera_options.height});
+            configure_stream(stream, camera_options);
 
             auto motion_detector = std::make_shared<MotionDetector>(
                 image_store, 20, 21, 5, deter_motion_th_area, 1, std::chrono::seconds(2)

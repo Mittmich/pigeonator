@@ -93,7 +93,13 @@ Zero 2 W (`--model weights/bh_v5_256n.onnx`). It is 1.6x faster than
 Frames are 640x480 by default (`--width`, `--height`): the detector works on
 320x320, so more pixels would only cost memory and CPU. V4L2 devices are asked
 for that size; frames from any source that are larger are scaled down to fit,
-keeping their aspect ratio. Recordings are written in that size as H.264, which
+keeping their aspect ratio. `--crop x,y,w,h` keeps only a window of each
+frame (fractions of it) before that, and `--frame_width`/`--frame_height` set
+the size it is scaled to (default: `--width` x `--height`). The Raspberry Pi
+camera module's wide lens sees more than the balcony and its edges are dark
+and tinted, so `pigeonator.sh` takes the whole field at 1296x972, keeps a 74 %
+x 56 % window right of centre (`PGN_CROP`) and scales it to 640x360.
+Recordings are written in the final size as H.264, which
 browsers play, and uploaded to the birdhub server as they are. If the OpenCV
 build cannot encode H.264 it logs `h264_unavailable` and writes MPEG-4 Part 2.
 
