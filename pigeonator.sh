@@ -39,6 +39,9 @@ PGN_HEIGHT="${PGN_HEIGHT:-480}"
 # Smallest moving area (pixels) that counts as motion, and smallest bird box;
 # 1000 at 640x480 is the share of the frame 3000 was at 1280x720.
 PGN_MOTION_AREA="${PGN_MOTION_AREA:-1000}"
+# Pictures per second for the birdhub server's Live page, sent only while
+# someone has it open; 0 turns the live view off.
+PGN_LIVE_FPS="${PGN_LIVE_FPS:-2}"
 # Which twilight counts as day for sunwait: daylight (sunrise to sunset),
 # civil, nautical or astronomical.
 PGN_TWILIGHT="${PGN_TWILIGHT:-civil}"
@@ -75,6 +78,7 @@ start() {
         --effector sound --sound_path "$PGN_SOUND" --alsa_card "$PGN_ALSA_CARD" \
         --minimum_detections 5 \
         --motion_th_area "$PGN_MOTION_AREA" \
+        --live_fps "$PGN_LIVE_FPS" \
         "${server_args[@]}" \
         "$PGN_DEVICE" "$PGN_OUTPUT_DIR" >>"$LOG_FILE" 2>&1 </dev/null &
     echo $! >"$PID_FILE"
