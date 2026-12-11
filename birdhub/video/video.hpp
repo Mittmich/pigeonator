@@ -11,6 +11,7 @@
 #include <string>
 #include <map>
 #include <opencv2/opencv.hpp>
+#include <optional>
 #include <vector>
 #include <thread>
 #include <atomic>
@@ -30,6 +31,15 @@
 // Scales frame down, keeping its aspect ratio, so that it fits within
 // max_size; frames that already fit (or an empty max_size) are returned as is.
 cv::Mat fit_within(const cv::Mat& frame, const cv::Size& max_size);
+
+// Cuts out a window given as fractions of the frame (x, y, width, height in
+// 0..1), e.g. {0.21, 0.22, 0.74, 0.56}; it is clamped to the frame. An empty
+// window returns the frame as is. The result shares the frame's pixels.
+cv::Mat crop_fraction(const cv::Mat& frame, const cv::Rect2d& window);
+
+// Parses "x,y,w,h" (fractions of the frame) for crop_fraction; nullopt if
+// malformed or outside 0..1.
+std::optional<cv::Rect2d> parse_crop(const std::string& text);
 
 class CameraCapture {
 public:
@@ -118,6 +128,10 @@ public:
     // Frames larger than this are scaled down (see fit_within) before they
     // are stored, so nothing downstream handles more pixels than it needs.
     void set_max_frame_size(cv::Size size) { max_frame_size = size; }
+    // Part of each camera frame that is kept (see crop_fraction), cut out
+    // before scaling. Lets the picture cover part of a wide-angle camera's
+    // field at full detail.
+    void set_crop(cv::Rect2d window) { crop = window; }
     virtual void start();
     virtual void stop();
 
@@ -132,6 +146,7 @@ protected:
     std::atomic<bool> running{false};
     bool queue_registered = false;
     cv::Size max_frame_size;
+    cv::Rect2d crop;
 };
 
 #endif

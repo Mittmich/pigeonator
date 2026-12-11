@@ -120,6 +120,79 @@ TEST_CASE("Stream stores frames scaled down to its maximum frame size") {
     CHECK(stored.size() == cv::Size(640, 360));
 }
 
+TEST_CASE("crop_fraction cuts a window given as fractions") {
+    // Columns hold their own index, so the window's position can be read off.
+    cv::Mat frame(100, 200, CV_8UC1);
+    for (int x = 0; x < frame.cols; ++x) frame.col(x).setTo(x);
+    SUBCASE("window to the right") {
+        cv::Mat out = crop_fraction(frame, {0.25, 0.1, 0.5, 0.5});
+        CHECK(out.size() == cv::Size(100, 50));
+        CHECK(out.at<uchar>(0, 0) == 50);
+        CHECK(out.at<uchar>(0, 99) == 149);
+    }
+    SUBCASE("clamped to the frame") {
+        CHECK(crop_fraction(frame, {0.9, 0.0, 0.5, 1.0}).size() == cv::Size(20, 100));
+    }
+    SUBCASE("no window keeps the frame") {
+        CHECK(crop_fraction(frame, cv::Rect2d()).data == frame.data);
+        CHECK(crop_fraction(cv::Mat(), {0.1, 0.1, 0.5, 0.5}).empty());
+    }
+}
+
+TEST_CASE("parse_crop reads x,y,w,h fractions") {
+    auto window = parse_crop("0.21,0.222,0.741,0.556");
+    REQUIRE(window.has_value());
+    CHECK(window->x == doctest::Approx(0.21));
+    CHECK(window->height == doctest::Approx(0.556));
+    CHECK(parse_crop("0, 0, 1, 1").has_value());
+    CHECK_FALSE(parse_crop("0.5,0,0.6,1").has_value());  // past the right edge
+    CHECK_FALSE(parse_crop("0,0,1").has_value());
+    CHECK_FALSE(parse_crop("0,0,1,1,1").has_value());
+    CHECK_FALSE(parse_crop("a,0,1,1").has_value());
+    CHECK_FALSE(parse_crop("0,0,0,1").has_value());
+}
+
+TEST_CASE("Stream crops, then scales the frames it stores") {
+    auto store = std::make_shared<ImageStore>(1);
+    MockCameraCapture cam_capture("test", 1296, 972, V4L2_PIX_FMT_YUYV);
+    cv::Mat image(972, 1296, CV_8UC3, cv::Scalar(0, 0, 0));
+    // A white block right of centre; the crop must keep it.
+    image(cv::Rect(1000, 400, 100, 100)).setTo(cv::Scalar(255, 255, 255));
+    cam_capture.setMockFrames({image});
+    Stream stream(store, &cam_capture);
+    stream.set_crop({0.21, 0.222, 0.741, 0.556});
+    stream.set_max_frame_size(cv::Size(640, 360));
+    auto frame_queue = std::make_shared<FrameQueue>();
+    stream.register_frame_queue(frame_queue);
+    stream.start();
+    usleep(10 * 1000);
+    stream.stop();
+    REQUIRE(frame_queue->size() >= 1);
+    cv::Mat stored = store->get(frame_queue->front()->get_timestamp()).value();
+    CHECK(stored.size() == cv::Size(640, 360));
+    CHECK(stored.isContinuous());
+    // The block's centre (1050, 450) lands at ((1050 - 272) * 640/960, (450 - 216) * 360/540).
+    CHECK(stored.at<cv::Vec3b>(156, 519)[0] > 200);
+    CHECK(stored.at<cv::Vec3b>(20, 20)[0] < 50);
+}
+
+TEST_CASE("Stream copies a crop that needs no scaling") {
+    auto store = std::make_shared<ImageStore>(1);
+    MockCameraCapture cam_capture("test", 200, 100, V4L2_PIX_FMT_YUYV);
+    cam_capture.setMockFrames({create_random_image(100, 200)});
+    Stream stream(store, &cam_capture);
+    stream.set_crop({0.5, 0.0, 0.5, 1.0});
+    auto frame_queue = std::make_shared<FrameQueue>();
+    stream.register_frame_queue(frame_queue);
+    stream.start();
+    usleep(10 * 1000);
+    stream.stop();
+    REQUIRE(frame_queue->size() >= 1);
+    cv::Mat stored = store->get(frame_queue->front()->get_timestamp()).value();
+    CHECK(stored.size() == cv::Size(100, 100));
+    CHECK(stored.isContinuous());
+}
+
 // Test stream without frame queue cannot be started
 
 TEST_CASE("Stream without frame queue cannot be started") {

@@ -32,13 +32,21 @@ PGN_OUTPUT_DIR="${PGN_OUTPUT_DIR:-$PGN_DIR/recordings}"
 PGN_SOUND="${PGN_SOUND:-sounds/knocking_1.mp3}"
 PGN_ALSA_CARD="${PGN_ALSA_CARD:-2}"
 PGN_BH_SERVER="${PGN_BH_SERVER:-https://birdhub.vimi.run/api}"
-# Frame size: the detector works on 320x320, so more pixels only cost memory
-# and CPU. libcamera scales in the ISP, so asking for it is free.
-PGN_WIDTH="${PGN_WIDTH:-640}"
-PGN_HEIGHT="${PGN_HEIGHT:-480}"
-# Smallest moving area (pixels) that counts as motion, and smallest bird box;
-# 1000 at 640x480 is the share of the frame 3000 was at 1280x720.
-PGN_MOTION_AREA="${PGN_MOTION_AREA:-1000}"
+# The camera module's wide-angle lens sees far more than the balcony, and its
+# edges are dark and tinted. The camera delivers its whole field binned to
+# 1296x972; pgn keeps the window PGN_CROP (x,y,w,h as fractions: here the
+# middle 74 % x 56 %, moved right, which is the part of the field the old
+# 1920x1080 mode saw, shifted towards the right side of the balcony) and scales
+# it to PGN_FRAME_WIDTH x PGN_FRAME_HEIGHT. The detector works on 320x320, so
+# more pixels would only cost memory and CPU.
+PGN_WIDTH="${PGN_WIDTH:-1296}"
+PGN_HEIGHT="${PGN_HEIGHT:-972}"
+PGN_CROP="${PGN_CROP:-0.21,0.222,0.741,0.556}"
+PGN_FRAME_WIDTH="${PGN_FRAME_WIDTH:-640}"
+PGN_FRAME_HEIGHT="${PGN_FRAME_HEIGHT:-360}"
+# Smallest moving area (pixels) that counts as motion, and smallest bird box:
+# 750 at 640x360 is the share of the picture 3000 was at 1280x720.
+PGN_MOTION_AREA="${PGN_MOTION_AREA:-750}"
 # Pictures per second for the birdhub server's Live page, sent only while
 # someone has it open; 0 turns the live view off.
 PGN_LIVE_FPS="${PGN_LIVE_FPS:-2}"
@@ -73,7 +81,8 @@ start() {
     # The camera module is driven by libcamera; libcamerify lets pgn use it as
     # a V4L2 device.
     nohup setsid libcamerify ./build/pgn deter \
-        --width "$PGN_WIDTH" --height "$PGN_HEIGHT" \
+        --width "$PGN_WIDTH" --height "$PGN_HEIGHT" --crop "$PGN_CROP" \
+        --frame_width "$PGN_FRAME_WIDTH" --frame_height "$PGN_FRAME_HEIGHT" \
         --slack 200 \
         --effector sound --sound_path "$PGN_SOUND" --alsa_card "$PGN_ALSA_CARD" \
         --minimum_detections 5 \
