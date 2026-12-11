@@ -150,6 +150,17 @@ less than half the requested fps or the CPU is throttled (each at most every
 10 minutes), `error` when `deter` stops on an error, and `goodbye` on a clean
 stop. The device is named after the host unless `--device_name` is given.
 
+### Live view
+
+With `--bh_server`, `deter` also feeds the server's *Live* page, but only
+while someone has it open. It keeps one request waiting at the server
+(`GET /live/wait`), which answers as soon as a viewer opens the page. Then pgn
+uploads the newest frame as a JPEG (`POST /live/frame`) `--live_fps` times a
+second (default 2; 0 turns the live view off), together with the boxes of the
+birds the detector has confirmed. Each reply says whether anyone is still
+watching; when nobody is, pgn goes back to waiting. Nothing is encoded or sent
+while nobody watches. In `pigeonator.sh` the rate is `PGN_LIVE_FPS`.
+
 ## Training the detection model
 
 The models recognise blue tits, crows, pigeons and sparrows. The training data is

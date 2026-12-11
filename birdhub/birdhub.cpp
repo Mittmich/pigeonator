@@ -7,6 +7,7 @@
 #include "effectors/sound_effector.hpp"
 #include "remote_events/remote_events.hpp"
 #include "remote_events/health_reporter.hpp"
+#include "remote_events/live_view.hpp"
 #include <unistd.h>
 #include <CLI/CLI.hpp>
 #include <iostream>
@@ -140,6 +141,7 @@ int main(int argc, char** argv) {
     bool deter_bh_verify_ssl = false;
     std::string deter_device_name = default_device_name();
     int deter_health_interval = 60;
+    double deter_live_fps = 2.0;
 
     auto* deter_cmd = app.add_subcommand("deter", "Full deterrence pipeline");
     deter_cmd->add_option("device", deter_device, "Camera device index or path")->required();
@@ -164,6 +166,9 @@ int main(int argc, char** argv) {
         ->default_val(deter_device_name);
     deter_cmd->add_option("--health_interval", deter_health_interval,
                           "Seconds between health reports to the server (0: none)")->default_val(60);
+    deter_cmd->add_option("--live_fps", deter_live_fps,
+                          "Frames per second for the server's Live page while someone watches it (0: off)")
+        ->default_val(2.0);
 
     CLI11_PARSE(app, argc, argv);
 
@@ -304,6 +309,14 @@ int main(int argc, char** argv) {
                     image_store, deter_outdir, deter_slack, deter_fps, kLookBackFrames
                 );
                 manager.add_subscriber(recorder);
+            }
+
+            if (!deter_bh_server.empty() && deter_live_fps > 0) {
+                LiveViewConfig live_config;
+                live_config.server = {deter_bh_server, deter_bh_user, deter_bh_password, deter_bh_verify_ssl};
+                live_config.device = deter_device_name;
+                live_config.fps = deter_live_fps;
+                manager.add_subscriber(std::make_shared<LiveView>(live_config, image_store));
             }
 
             if (health) {
