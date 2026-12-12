@@ -105,7 +105,13 @@ enum class EventType {
     NEW_FRAME,
     DETECTION,
     EFFECTOR_ACTION,
-    RECORDING_STOPPED
+    RECORDING_STOPPED,
+    // Motion seen while the bird detector looks for birds (see
+    // MotionActivatedDetector::set_report_motion); one per frame with motion.
+    MOTION,
+    // Lengths of the tracks the bird detector follows, consensus or not
+    // ("longest_track:<class>" -> detections), for review summaries.
+    TRACK_STATUS
 };
 
 // event class that holds metadata

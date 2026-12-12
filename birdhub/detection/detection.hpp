@@ -37,6 +37,9 @@ public:
     void set_event_queue(std::shared_ptr<EventQueue> event_queue) override;
     void notify(std::shared_ptr<Event> event) override;
     virtual std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) = 0;
+    // Detectors that follow tracks: "longest_track:<class>" -> detections in
+    // the longest active track of that class. Empty for other detectors.
+    virtual std::map<std::string, std::string> track_status() const { return {}; }
     // Frames waiting to be processed: grows when detection is slower than the camera.
     size_t backlog() const { return event_read_queue.size(); }
 
@@ -217,6 +220,7 @@ public:
     ~SingleClassSequenceDetector();
     
     std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) override;
+    std::map<std::string, std::string> track_status() const override;
 
 private:
     std::shared_ptr<Detector> base_detector;
@@ -244,8 +248,14 @@ public:
     ~MotionActivatedDetector();
     
     std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) override;
+    // Also publish an EventType::MOTION event for every frame with motion,
+    // so a recorder can keep videos of motion the bird detector found nothing
+    // in, and an EventType::TRACK_STATUS event with the secondary detector's
+    // track_status() whenever it has tracks (review mode). Off by default.
+    void set_report_motion(bool report) { report_motion = report; }
 
 private:
+    bool report_motion = false;
     std::shared_ptr<Detector> motion_detector;
     std::shared_ptr<Detector> secondary_detector;
     

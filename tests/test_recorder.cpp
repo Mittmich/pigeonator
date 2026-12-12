@@ -7,6 +7,7 @@
 #include <thread>
 #include <chrono>
 #include <filesystem>
+#include <nlohmann/json.hpp>
 
 // Helper function to create video-compatible images
 cv::Mat create_video_image(int rows, int cols) {
@@ -900,4 +901,179 @@ TEST_CASE("EventRecorder writes detection buffer with optional track_uuid column
     CHECK(found == true);
     recorder.stop();
     cleanup_directory(temp_dir);
+}
+namespace {
+// Frames 0..count-1 in the store, as events.
+std::vector<std::shared_ptr<FrameEvent>> put_review_frames(std::shared_ptr<ImageStore> store, int count) {
+    std::vector<std::shared_ptr<FrameEvent>> frames;
+    for (int i = 0; i < count; ++i) {
+        Timestamp ts = test_timestamp_offset(i);
+        cv::Mat image = create_video_image(120, 160);
+        store->put(ts, image);
+        frames.push_back(std::make_shared<FrameEvent>(ts, std::nullopt));
+    }
+    return frames;
+}
+
+std::shared_ptr<Event> motion_at(int i) {
+    return std::make_shared<Event>(EventType::MOTION, test_timestamp_offset(i),
+                                   std::map<std::string, std::string>{{"type", "motion"}});
+}
+
+// The next RecordingStoppedEvent the recorder publishes, if any.
+std::shared_ptr<RecordingStoppedEvent> next_recording(std::shared_ptr<EventQueue> queue, int wait_ms = 3000) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        auto event = queue->wait_pop_for(std::chrono::milliseconds(50));
+        if (event && (*event)->type == EventType::RECORDING_STOPPED) {
+            return std::static_pointer_cast<RecordingStoppedEvent>(*event);
+        }
+    }
+    return nullptr;
+}
+
+ReviewOptions review_options_for_test() {
+    ReviewOptions options;
+    options.target_classes = {"Pigeon", "Crow"};
+    options.context = {{"model", "test.onnx"}};
+    return options;
+}
+}
+
+TEST_CASE("EventRecorder in review mode records motion without detections") {
+    auto store = std::make_shared<ImageStore>(50);
+    std::string dir = create_temp_directory();
+    EventRecorder recorder({EventType::NEW_FRAME, EventType::DETECTION, EventType::EFFECTOR_ACTION},
+                           store, dir, 3, 10, 1);
+    recorder.enable_review(review_options_for_test());
+    CHECK(recorder.listening_to().count(EventType::MOTION) == 1);
+    auto queue = std::make_shared<EventQueue>();
+    recorder.set_event_queue(queue);
+    recorder.start();
+    auto frames = put_review_frames(store, 8);
+    recorder.notify(frames[0]);
+    recorder.notify(motion_at(0));
+    // A pigeon seen twice: not enough for consensus.
+    recorder.notify(std::make_shared<Event>(EventType::TRACK_STATUS, test_timestamp_offset(0),
+        std::map<std::string, std::string>{{"longest_track:Pigeon", "2"}}));
+    for (int i = 1; i < 8; ++i) recorder.notify(frames[i]);
+    auto recording = next_recording(queue);
+    recorder.stop();
+    REQUIRE(recording != nullptr);
+    auto summary = nlohmann::json::parse(recording->get_meta_data().at("review_meta"));
+    CHECK(summary["trigger"] == "motion");
+    CHECK(summary["predicted_positive"] == false);
+    CHECK(summary["predicted_class"].is_null());
+    CHECK(summary["tracks"].empty());
+    CHECK(summary["target_track_detections"] == 0);
+    CHECK(summary["longest_target_track"] == 2);
+    CHECK(summary["truncated"] == false);
+    CHECK(summary["frames"] == 4);  // look-back frame + 3 slack frames
+    CHECK(summary["model"] == "test.onnx");
+    CHECK(summary["target_classes"] == nlohmann::json({"Pigeon", "Crow"}));
+    cleanup_directory(dir);
+}
+
+TEST_CASE("EventRecorder caps motion-only recordings, then ignores motion for a while") {
+    auto store = std::make_shared<ImageStore>(50);
+    std::string dir = create_temp_directory();
+    EventRecorder recorder({EventType::NEW_FRAME, EventType::DETECTION}, store, dir, 100, 10, 1);
+    ReviewOptions options = review_options_for_test();
+    options.max_motion_frames = 4;
+    options.cooldown_frames = 5;
+    recorder.enable_review(options);
+    auto queue = std::make_shared<EventQueue>();
+    recorder.set_event_queue(queue);
+    recorder.start();
+    auto frames = put_review_frames(store, 20);
+    // Motion on every frame.
+    for (int i = 0; i < 20; ++i) {
+        recorder.notify(motion_at(i));
+        recorder.notify(frames[i]);
+    }
+    auto first = next_recording(queue);
+    REQUIRE(first != nullptr);
+    auto summary = nlohmann::json::parse(first->get_meta_data().at("review_meta"));
+    CHECK(summary["truncated"] == true);
+    CHECK(summary["frames"] == 4);
+    // Motion during the next 5 frames is ignored; then the next recording
+    // starts and is capped at 4 frames again.
+    auto second = next_recording(queue);
+    REQUIRE(second != nullptr);
+    CHECK(nlohmann::json::parse(second->get_meta_data().at("review_meta"))["frames"] == 4);
+    recorder.stop();
+    // ...and so on: a third one in the 20 frames.
+    auto third = next_recording(queue, 1000);
+    CHECK(third != nullptr);
+    CHECK(next_recording(queue, 200) == nullptr);
+    cleanup_directory(dir);
+}
+
+TEST_CASE("EventRecorder's review summary names the target-class consensus track") {
+    auto store = std::make_shared<ImageStore>(50);
+    std::string dir = create_temp_directory();
+    EventRecorder recorder({EventType::NEW_FRAME, EventType::DETECTION, EventType::EFFECTOR_ACTION},
+                           store, dir, 3, 10, 1);
+    recorder.enable_review(review_options_for_test());
+    auto queue = std::make_shared<EventQueue>();
+    recorder.set_event_queue(queue);
+    recorder.start();
+    auto frames = put_review_frames(store, 8);
+    auto consensus = [&](const std::string& label, int track_length, const std::string& uuid) {
+        std::map<std::string, std::string> meta{{"most_likely_object", label},
+                                                {"mean_confidence", "0.8"},
+                                                {"total_detections_in_track", std::to_string(track_length)},
+                                                {"detection_type", "track_consensus"}};
+        return Detection(test_timestamp_offset(1), frames[1], std::vector<std::string>{label},
+                         std::vector<float>{0.7f}, std::vector<cv::Rect>{cv::Rect(10, 10, 20, 20)},
+                         std::vector<int>{400}, meta, std::vector<std::string>{uuid});
+    };
+    recorder.notify(frames[0]);
+    recorder.notify(frames[1]);
+    recorder.notify(std::make_shared<DetectionEvent>(test_timestamp_offset(1), std::vector<Detection>{
+        consensus("Pigeon", 5, "track-a"), consensus("Sparrow", 9, "track-b")}));
+    // The same pigeon track, longer now.
+    recorder.notify(std::make_shared<DetectionEvent>(test_timestamp_offset(1), std::vector<Detection>{
+        consensus("Pigeon", 7, "track-a")}));
+    recorder.notify(std::make_shared<EffectorActionEvent>(test_timestamp_offset(1), "effect_activated",
+                                                          std::map<std::string, std::string>{{"type", "sound"}}));
+    // A crow track that never reached consensus.
+    recorder.notify(std::make_shared<Event>(EventType::TRACK_STATUS, test_timestamp_offset(1),
+        std::map<std::string, std::string>{{"longest_track:Crow", "3"}, {"longest_track:Pigeon", "6"}}));
+    for (int i = 2; i < 8; ++i) recorder.notify(frames[i]);
+    auto recording = next_recording(queue);
+    recorder.stop();
+    REQUIRE(recording != nullptr);
+    auto summary = nlohmann::json::parse(recording->get_meta_data().at("review_meta"));
+    CHECK(summary["longest_tracks"]["Crow"] == 3);
+    CHECK(summary["longest_tracks"]["Pigeon"] == 7);
+    CHECK(summary["longest_tracks"]["Sparrow"] == 9);
+    CHECK(summary["longest_target_track"] == 7);
+    CHECK(summary["trigger"] == "detection");
+    CHECK(summary["predicted_positive"] == true);
+    CHECK(summary["predicted_class"] == "Pigeon");
+    CHECK(summary["target_track_detections"] == 7);
+    CHECK(summary["tracks"].size() == 2);
+    CHECK(summary["effector_actions"] == 1);
+    CHECK(summary["tracks"][0]["confidence"].get<double>() == doctest::Approx(0.8));
+    cleanup_directory(dir);
+}
+
+TEST_CASE("EventRecorder without review mode ignores motion and sends no summary") {
+    auto store = std::make_shared<ImageStore>(50);
+    std::string dir = create_temp_directory();
+    EventRecorder recorder({EventType::NEW_FRAME, EventType::DETECTION}, store, dir, 3, 10, 1);
+    auto queue = std::make_shared<EventQueue>();
+    recorder.set_event_queue(queue);
+    recorder.start();
+    auto frames = put_review_frames(store, 8);
+    recorder.notify(motion_at(0));
+    recorder.notify(frames[0]);
+    recorder.notify(std::make_shared<DetectionEvent>(create_test_detection_event(test_timestamp_offset(1))));
+    for (int i = 1; i < 8; ++i) recorder.notify(frames[i]);
+    auto recording = next_recording(queue);
+    recorder.stop();
+    REQUIRE(recording != nullptr);
+    CHECK(recording->get_meta_data().count("review_meta") == 0);
+    cleanup_directory(dir);
 }

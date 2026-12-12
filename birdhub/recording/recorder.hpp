@@ -53,6 +53,8 @@ protected:
     virtual void handle_new_frame(std::shared_ptr<FrameEvent> frame_event) = 0;
     virtual void handle_detection(std::shared_ptr<DetectionEvent> detection_event) = 0;
     virtual void handle_effector_action(std::shared_ptr<Event> effector_event) = 0;
+    virtual void handle_motion(std::shared_ptr<Event> /*motion_event*/) {}
+    virtual void handle_track_status(std::shared_ptr<Event> /*status_event*/) {}
     void poll_read_queue();
     // video writer for recording
     cv::VideoWriter video_writer;
@@ -77,6 +79,24 @@ protected:
     void handle_effector_action(std::shared_ptr<Event> effector_event);
 };
 
+// Review mode: videos are also kept for motion the bird detector found no
+// bird in, so they can be labelled on the birdhub server and true/false
+// positives and negatives counted. Each video's RecordingStoppedEvent then
+// carries a JSON summary of what the system decided in meta "review_meta".
+struct ReviewOptions {
+    // Motion-only recordings stop after this many frames (wind or shadows can
+    // keep motion going for hours)...
+    int max_motion_frames = 600;
+    // ...and motion is then ignored for this many frames. Detections still
+    // start recordings as usual.
+    int cooldown_frames = 300;
+    // Classes the system acts on: a video is a predicted positive when a
+    // consensus track of one of them is in it (as for the effector).
+    std::vector<std::string> target_classes;
+    // Copied into every summary (model, version, device, ...).
+    std::map<std::string, std::string> context;
+};
+
 class EventRecorder : public Recorder {
 public:
     EventRecorder(
@@ -91,7 +111,32 @@ public:
     ~EventRecorder();
     void stop() override;
     void start() override;
+    // Turn on review mode (see ReviewOptions). Call before the recorder is
+    // added to the event manager: it adds MOTION to the events listened to.
+    void enable_review(ReviewOptions options);
+    // The summary of the recording in progress, as sent in "review_meta".
+    std::string review_summary() const;
 protected:
+    void handle_motion(std::shared_ptr<Event> motion_event) override;
+    void handle_track_status(std::shared_ptr<Event> status_event) override;
+    void _start_recording(const std::string& trigger);
+    void _note_detections(const DetectionEvent& detection_event);
+    struct TrackSummary {
+        std::string label;
+        int detections = 0;
+        float confidence = 0.0f;
+    };
+    bool review = false;
+    ReviewOptions review_options;
+    std::string trigger;             // what started the recording: motion or detection
+    bool has_detection = false;      // a detection arrived during the recording
+    bool truncated = false;          // a motion-only recording hit max_motion_frames
+    int frames_recorded = 0;
+    int effector_actions = 0;
+    int cooldown_remaining = 0;
+    std::map<std::string, TrackSummary> tracks;  // by track uuid (or label)
+    // Longest track per class during the recording, consensus or not.
+    std::map<std::string, int> longest_tracks;
     void handle_new_frame(std::shared_ptr<FrameEvent> frame_event) override;
     void handle_detection(std::shared_ptr<DetectionEvent> detection_event) override;
     void handle_effector_action(std::shared_ptr<Event> effector_event) override;

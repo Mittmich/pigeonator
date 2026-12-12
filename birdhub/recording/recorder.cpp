@@ -1,4 +1,6 @@
 #include "recorder.hpp"
+#include <nlohmann/json.hpp>
+#include <algorithm>
 #include "logger.hpp"
 #include <string>
 #include <optional>
@@ -135,6 +137,14 @@ void Recorder::poll_read_queue() {
             handle_effector_action(event);
             break;
         }
+        case EventType::MOTION: {
+            handle_motion(event);
+            break;
+        }
+        case EventType::TRACK_STATUS: {
+            handle_track_status(event);
+            break;
+        }
         default:
             // Unknown event type, do nothing
             break;
@@ -242,6 +252,7 @@ void EventRecorder::_write_frame_to_filebuffer(std::shared_ptr<FrameEvent> frame
     }
     if (videobuffer_writer.isOpened()) {
         videobuffer_writer.write(fit_to_frame_size(frame.value()));
+        frames_recorded++;
     }
     // update video timestamp buffer
     if (video_timestamp_buffer_file.is_open()) {
@@ -452,10 +463,15 @@ void EventRecorder::_create_outputs_from_filebuffers() {
 
     // Emit RECORDING_STOPPED event so subscribers (e.g. EventDispatcher) can upload the file
     if (event_queue && std::filesystem::exists(detection_output_path)) {
+        std::map<std::string, std::string> meta;
+        if (review) {
+            meta["review_meta"] = review_summary();
+        }
         event_queue->push(std::make_shared<RecordingStoppedEvent>(
             recording_start_system,
             now(),
-            detection_output_path.string()
+            detection_output_path.string(),
+            meta
         ));
     }
 }
@@ -525,9 +541,20 @@ void EventRecorder::handle_new_frame(std::shared_ptr<FrameEvent> frame_event) {
         return; // No image available for this timestamp
     }
     this->_update_buffers(frame_event);
+    if (!this->recording && this->cooldown_remaining > 0) {
+        this->cooldown_remaining--;
+    }
     if (this->_stop_recording_in > 0) {
         this->_write_frame_to_filebuffer(frame_event);
         this->_stop_recording_in--;
+        if (review && recording && !has_detection &&
+            frames_recorded >= review_options.max_motion_frames) {
+            log_event("INFO", "motion_recording_capped",
+                      "frames=" + std::to_string(frames_recorded));
+            truncated = true;
+            cooldown_remaining = review_options.cooldown_frames;
+            this->_stop_recording_in = 0;
+        }
         // If countdown just reached zero, finalize outputs immediately
         if (this->_stop_recording_in <= 0 && this->videobuffer_writer.isOpened()) {
             this->_finish_recording();
@@ -537,6 +564,126 @@ void EventRecorder::handle_new_frame(std::shared_ptr<FrameEvent> frame_event) {
     }
 };
 
+void EventRecorder::enable_review(ReviewOptions options) {
+    review = true;
+    review_options = std::move(options);
+    listening_events.insert(EventType::MOTION);
+    listening_events.insert(EventType::TRACK_STATUS);
+}
+
+void EventRecorder::handle_track_status(std::shared_ptr<Event> status_event) {
+    if (!review || !recording) {
+        return;
+    }
+    const std::string prefix = "longest_track:";
+    for (const auto& [key, value] : status_event->get_meta_data()) {
+        if (key.rfind(prefix, 0) != 0) {
+            continue;
+        }
+        try {
+            int& longest = longest_tracks[key.substr(prefix.size())];
+            longest = std::max(longest, std::stoi(value));
+        } catch (const std::exception&) {}
+    }
+}
+
+void EventRecorder::handle_motion(std::shared_ptr<Event> /*motion_event*/) {
+    if (!review) {
+        return;
+    }
+    if (recording) {
+        // Motion keeps a motion-only recording going (up to its cap); a
+        // recording with a detection ends as it always did.
+        if (!has_detection && !truncated) {
+            _stop_recording_in = slack;
+        }
+        return;
+    }
+    if (cooldown_remaining > 0) {
+        return;
+    }
+    _start_recording("motion");
+}
+
+void EventRecorder::_note_detections(const DetectionEvent& detection_event) {
+    has_detection = true;
+    for (const auto& detection : detection_event.get_detections()) {
+        const auto labels = detection.get_labels().value_or(std::vector<std::string>{});
+        const auto confidences = detection.get_confidences().value_or(std::vector<float>{});
+        const auto uuids = detection.get_track_uuids().value_or(std::vector<std::string>{});
+        const auto meta = detection.get_meta_data().value_or(std::map<std::string, std::string>{});
+        for (size_t i = 0; i < labels.size(); ++i) {
+            TrackSummary seen;
+            seen.label = labels[i];
+            seen.confidence = i < confidences.size() ? confidences[i] : 0.0f;
+            seen.detections = 1;
+            // Consensus detections say how long their track is.
+            if (auto it = meta.find("total_detections_in_track"); it != meta.end()) {
+                try { seen.detections = std::stoi(it->second); } catch (const std::exception&) {}
+            }
+            if (auto it = meta.find("mean_confidence"); it != meta.end()) {
+                try { seen.confidence = std::stof(it->second); } catch (const std::exception&) {}
+            }
+            const std::string key = i < uuids.size() && !uuids[i].empty() ? uuids[i] : "label:" + labels[i];
+            TrackSummary& track = tracks[key];
+            if (seen.detections >= track.detections) {
+                track = seen;
+            }
+        }
+    }
+}
+
+std::string EventRecorder::review_summary() const {
+    nlohmann::json summary;
+    for (const auto& [key, value] : review_options.context) {
+        summary[key] = value;
+    }
+    summary["target_classes"] = review_options.target_classes;
+    summary["trigger"] = trigger;
+    summary["frames"] = frames_recorded;
+    summary["truncated"] = truncated;
+    summary["effector_actions"] = effector_actions;
+    nlohmann::json track_list = nlohmann::json::array();
+    const TrackSummary* best_target = nullptr;
+    const TrackSummary* best_any = nullptr;
+    for (const auto& [key, track] : tracks) {
+        track_list.push_back({{"class", track.label},
+                              {"detections", track.detections},
+                              {"confidence", track.confidence}});
+        const bool target = std::find(review_options.target_classes.begin(),
+                                      review_options.target_classes.end(),
+                                      track.label) != review_options.target_classes.end();
+        if (target && (!best_target || track.detections > best_target->detections)) {
+            best_target = &track;
+        }
+        if (!best_any || track.detections > best_any->detections) {
+            best_any = &track;
+        }
+    }
+    summary["tracks"] = track_list;
+    summary["predicted_positive"] = best_target != nullptr;
+    const TrackSummary* best = best_target ? best_target : best_any;
+    summary["predicted_class"] = best ? nlohmann::json(best->label) : nlohmann::json(nullptr);
+    summary["target_track_detections"] = best_target ? best_target->detections : 0;
+    // All tracks, also those that never reached consensus: tells "never saw
+    // the bird" from "saw it, but it did not stay long enough".
+    std::map<std::string, int> longest = longest_tracks;
+    for (const auto& [key, track] : tracks) {
+        int& length = longest[track.label];
+        length = std::max(length, track.detections);
+    }
+    int longest_target = 0;
+    for (const auto& [cls, length] : longest) {
+        if (std::find(review_options.target_classes.begin(), review_options.target_classes.end(), cls) !=
+            review_options.target_classes.end()) {
+            longest_target = std::max(longest_target, length);
+        }
+    }
+    summary["longest_tracks"] = longest;
+    summary["longest_target_track"] = longest_target;
+    return summary.dump();
+}
+
 void EventRecorder::_finish_recording() {
     log_event("INFO", "recording_stopped", "event recording stopped");
     this->_create_outputs_from_filebuffers();
@@ -544,31 +691,40 @@ void EventRecorder::_finish_recording() {
     this->recording = false;
 }
 
-void EventRecorder::handle_detection(std::shared_ptr<DetectionEvent> detection_event) {
-    if (this->recording){
-        this->_stop_recording_in = this->slack;
-        this->_write_detections_to_filebuffer(detection_event);
-    } else {
-        // Start recording if not already recording
-        this->_stop_recording_in = this->slack;
-        this->recording_start_time = std::chrono::steady_clock::now();
-        this->recording_start_system = now();
-        this->_create_filebuffers();
-        // Write everything in the video buffer to the file
-        for (const auto& frame_event : video_buffer) {
-            this->_write_frame_to_filebuffer(frame_event);
-        }
-        // write detections to file
-        this->_write_detections_to_filebuffer(detection_event);
-        // clear video buffer
-        video_buffer.clear();
-        // log the start of recording
-        log_event("INFO", "recording_started", "event recording started");
-        this->recording = true;
+void EventRecorder::_start_recording(const std::string& started_by) {
+    this->_stop_recording_in = this->slack;
+    this->recording_start_time = std::chrono::steady_clock::now();
+    this->recording_start_system = now();
+    this->trigger = started_by;
+    this->has_detection = false;
+    this->truncated = false;
+    this->frames_recorded = 0;
+    this->effector_actions = 0;
+    this->tracks.clear();
+    this->longest_tracks.clear();
+    this->_create_filebuffers();
+    // Write everything in the video buffer to the file
+    for (const auto& frame_event : video_buffer) {
+        this->_write_frame_to_filebuffer(frame_event);
     }
+    video_buffer.clear();
+    log_event("INFO", "recording_started", "event recording started by " + started_by);
+    this->recording = true;
+}
+
+void EventRecorder::handle_detection(std::shared_ptr<DetectionEvent> detection_event) {
+    if (!this->recording) {
+        this->_start_recording("detection");
+    }
+    this->_stop_recording_in = this->slack;
+    this->_note_detections(*detection_event);
+    this->_write_detections_to_filebuffer(detection_event);
 }
 
 void EventRecorder::handle_effector_action(std::shared_ptr<Event> effector_event) {
+    if (this->recording) {
+        this->effector_actions++;
+    }
     // Add the effector action event to the buffer for later processing
     this->_write_effectorevent_to_filebuffer(effector_event);
 }

@@ -62,7 +62,10 @@ public:
         return std::nullopt;
     }
     
+    std::map<std::string, std::string> track_status() const override { return status; }
+
     // Test configuration
+    std::map<std::string, std::string> status;
     bool should_detect_object;
     int frames_processed = 0;
     int object_detections_count = 0;
@@ -471,4 +474,55 @@ TEST_CASE("MotionActivatedDetector - Integration with Real Detectors") {
         
         CHECK(mock_secondary->frames_processed >= 0); // Secondary was called at least for history processing
     }
+}
+
+TEST_CASE("MotionActivatedDetector reports motion only when asked to") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto motion = std::make_shared<MockMotionDetector>(image_store);
+    auto secondary = std::make_shared<MockSecondaryDetector>(image_store);
+    MotionActivatedDetector detector(motion, secondary, image_store, 2);
+    auto queue = std::make_shared<EventQueue>();
+    detector.set_event_queue(queue);
+    auto frame = [&](int i) { return std::make_shared<FrameEvent>(test_timestamp_offset(i), std::nullopt); };
+
+    motion->should_detect_motion = true;
+    detector.detect(frame(0));
+    CHECK(queue->size() == 0);
+
+    detector.set_report_motion(true);
+    motion->should_detect_motion = false;
+    detector.detect(frame(1));
+    detector.detect(frame(2));
+    detector.detect(frame(3));  // slack over: motion state reset
+    CHECK(queue->size() == 0);
+    motion->should_detect_motion = true;
+    detector.detect(frame(4));
+    detector.detect(frame(5));
+    REQUIRE(queue->size() == 2);
+    auto first = queue->try_pop().value();
+    CHECK(first->type == EventType::MOTION);
+    CHECK(first->get_meta_data().at("onset") == "true");
+    CHECK(queue->try_pop().value()->get_meta_data().at("onset") == "false");
+}
+
+TEST_CASE("MotionActivatedDetector reports the secondary detector's tracks while active") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto motion = std::make_shared<MockMotionDetector>(image_store);
+    auto secondary = std::make_shared<MockSecondaryDetector>(image_store);
+    MotionActivatedDetector detector(motion, secondary, image_store, 2);
+    detector.set_report_motion(true);
+    auto queue = std::make_shared<EventQueue>();
+    detector.set_event_queue(queue);
+    auto frame = [&](int i) { return std::make_shared<FrameEvent>(test_timestamp_offset(i), std::nullopt); };
+
+    motion->should_detect_motion = true;
+    detector.detect(frame(0));  // no tracks yet: only MOTION
+    secondary->status = {{"longest_track:Pigeon", "2"}};
+    detector.detect(frame(1));
+    motion->should_detect_motion = false;
+    detector.detect(frame(2));  // slack frame: still reported
+    std::vector<EventType> types;
+    while (auto event = queue->try_pop()) types.push_back((*event)->type);
+    CHECK(types == std::vector<EventType>{EventType::MOTION, EventType::MOTION, EventType::TRACK_STATUS,
+                                          EventType::TRACK_STATUS});
 }

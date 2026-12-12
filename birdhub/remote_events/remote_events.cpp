@@ -215,6 +215,11 @@ void EventDispatcher::send_recording_stopped(std::shared_ptr<RecordingStoppedEve
         {"recording_end_timestamp", timestamp_to_iso8601(event->get_recording_end()),   "", ""},
         {"file", file_bytes, filename, "video/mp4"},
     };
+    // Review mode: what the system decided about this video.
+    const auto meta = event->get_meta_data();
+    if (auto it = meta.find("review_meta"); it != meta.end()) {
+        items.push_back({"review_meta", it->second, "", ""});
+    }
 
     bool ok = with_client(server_address, user, password, verify_ssl,
                           [&](httplib::Client& cli, const std::string& base) {

@@ -50,6 +50,10 @@ PGN_MOTION_AREA="${PGN_MOTION_AREA:-750}"
 # Pictures per second for the birdhub server's Live page, sent only while
 # someone has it open; 0 turns the live view off.
 PGN_LIVE_FPS="${PGN_LIVE_FPS:-2}"
+# Review mode (1: on): also upload videos of motion the detector found no bird
+# in, each with a summary of the prediction, to label them on the birdhub
+# server's Review page and measure the detector on its AI performance page.
+PGN_REVIEW="${PGN_REVIEW:-0}"
 # Which twilight counts as day for sunwait: daylight (sunrise to sunset),
 # civil, nautical or astronomical.
 PGN_TWILIGHT="${PGN_TWILIGHT:-civil}"
@@ -68,6 +72,10 @@ start() {
     mkdir -p "$PGN_DIR/logs" "$PGN_OUTPUT_DIR"
     cd "$PGN_DIR"
 
+    local review_args=()
+    if [ "$PGN_REVIEW" = "1" ]; then
+        review_args=(--review)
+    fi
     local server_args=()
     if [ -n "${PGN_BH_USER:-}" ]; then
         # The password is read by pgn from PGN_BH_PASSWORD, so it does not
@@ -88,6 +96,7 @@ start() {
         --minimum_detections 5 \
         --motion_th_area "$PGN_MOTION_AREA" \
         --live_fps "$PGN_LIVE_FPS" \
+        "${review_args[@]}" \
         "${server_args[@]}" \
         "$PGN_DEVICE" "$PGN_OUTPUT_DIR" >>"$LOG_FILE" 2>&1 </dev/null &
     echo $! >"$PID_FILE"

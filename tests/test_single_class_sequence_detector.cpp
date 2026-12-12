@@ -745,3 +745,18 @@ TEST_CASE("SingleClassSequenceDetector - consensus detections keep each frame's 
         CHECK(detections[i].get_bounding_boxes()->front() == boxes[i]);
     }
 }
+
+TEST_CASE("SingleClassSequenceDetector reports track lengths below consensus") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto base = std::make_shared<MockDetector>(image_store);
+    SingleClassSequenceDetector detector(base, image_store, 5);
+    CHECK(detector.track_status().empty());
+    base->should_return_detection = true;
+    base->add_mock_detection("Pigeon", 0.8f, cv::Rect(100, 100, 50, 50));
+    for (int i = 0; i < 3; ++i) {
+        CHECK_FALSE(detector.detect(std::make_shared<FrameEvent>(test_timestamp_offset(i), std::nullopt)).has_value());
+    }
+    auto status = detector.track_status();
+    REQUIRE(status.count("longest_track:Pigeon") == 1);
+    CHECK(status.at("longest_track:Pigeon") == "3");
+}

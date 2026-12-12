@@ -884,6 +884,19 @@ std::optional<DetectionEvent> SingleClassSequenceDetector::detect(
     return DetectionEvent(frame_event->get_timestamp(), consensus_detections);
 }
 
+std::map<std::string, std::string> SingleClassSequenceDetector::track_status() const {
+    std::map<std::string, int> longest;
+    for (const auto& track : tracker->get_all_active_tracks()) {
+        int& length = longest[track.get_most_likely_class()];
+        length = std::max(length, track.total_detections_in_track);
+    }
+    std::map<std::string, std::string> status;
+    for (const auto& [cls, length] : longest) {
+        status["longest_track:" + cls] = std::to_string(length);
+    }
+    return status;
+}
+
 std::vector<Detection> SingleClassSequenceDetector::rewrite_track_detections_to_consensus(
     const std::vector<Detection>& track_detections,
     const Track& consensus_track,
@@ -985,6 +998,12 @@ std::optional<DetectionEvent> MotionActivatedDetector::detect(
 
     if (motion_result.has_value()) {
         const bool motion_onset = !motion_detected_recently;
+        if (report_motion && event_write_queue) {
+            event_write_queue->push(std::make_shared<Event>(
+                EventType::MOTION, frame_event->get_timestamp(),
+                std::map<std::string, std::string>{{"type", "motion"},
+                                                   {"onset", motion_onset ? "true" : "false"}}));
+        }
         motion_detected_recently = true;
         slack_frames_remaining = slack_frames;
         activation_meta = {{"activation_type", "motion_triggered"},
@@ -1008,6 +1027,13 @@ std::optional<DetectionEvent> MotionActivatedDetector::detect(
     std::optional<DetectionEvent> secondary_result = secondary_detector->detect(frame_event);
     if (secondary_result.has_value()) {
         append_with_activation_meta(collected, secondary_result.value(), activation_meta);
+    }
+    if (report_motion && event_write_queue) {
+        auto status = secondary_detector->track_status();
+        if (!status.empty()) {
+            event_write_queue->push(std::make_shared<Event>(
+                EventType::TRACK_STATUS, frame_event->get_timestamp(), status));
+        }
     }
     if (!motion_result.has_value() && slack_frames_remaining == 0) {
         reset_motion_state();

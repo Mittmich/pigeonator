@@ -9,6 +9,8 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <queue>
+#include <fstream>
+#include <filesystem>
 
 // Helper: build a DetectionEvent with metadata
 static std::shared_ptr<DetectionEvent> make_detection_with_meta(
@@ -129,4 +131,45 @@ TEST_CASE("EventDispatcher: posts effector actions in the server's format") {
     std::string action_ts = json["action_timestamp"];
     CHECK(detection_ts.size() == 19);
     CHECK(detection_ts < action_ts);
+}
+
+TEST_CASE("EventDispatcher: uploads a recording's review summary with it") {
+    httplib::Server server;
+    std::mutex mutex;
+    std::condition_variable received_cv;
+    bool received = false;
+    std::string review_meta;
+    bool has_file = false;
+    server.Post("/recordings/", [&](const httplib::Request& req, httplib::Response& res) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            received = true;
+            has_file = req.has_file("file");
+            if (req.has_file("review_meta")) review_meta = req.get_file_value("review_meta").content;
+        }
+        received_cv.notify_all();
+        res.set_content("{}", "application/json");
+    });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    std::thread server_thread([&] { server.listen_after_bind(); });
+
+    auto file = std::filesystem::temp_directory_path() / ("review_upload_" + std::to_string(std::rand()) + ".mp4");
+    { std::ofstream(file) << "not really a video"; }
+    EventDispatcher dispatcher("http://127.0.0.1:" + std::to_string(port));
+    dispatcher.start();
+    const std::string summary = R"({"trigger":"motion","predicted_positive":false})";
+    dispatcher.notify(std::make_shared<RecordingStoppedEvent>(test_now(), test_now(), file.string(),
+        std::map<std::string, std::string>{{"review_meta", summary}}));
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        received_cv.wait_for(lock, std::chrono::seconds(5), [&] { return received; });
+    }
+    dispatcher.stop();
+    server.stop();
+    server_thread.join();
+    std::filesystem::remove(file);
+
+    REQUIRE(received);
+    CHECK(has_file);
+    CHECK(review_meta == summary);
 }

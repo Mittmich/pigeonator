@@ -167,6 +167,31 @@ birds the detector has confirmed. Each reply says whether anyone is still
 watching; when nobody is, pgn goes back to waiting. Nothing is encoded or sent
 while nobody watches. In `pigeonator.sh` the rate is `PGN_LIVE_FPS`.
 
+### Review mode
+
+Normally `deter` only records when a bird is confirmed, so the server sees
+what the detector flagged but never what it missed. With `--review`
+(`PGN_REVIEW=1` in `pigeonator.sh`) it also records motion the detector found
+no confirmed bird in, so videos can be labelled on the server's *Review* page
+and true/false positives and negatives counted. Deterrence works as usual.
+
+- A motion-only recording lasts while motion goes on, at most
+  `--review_max_seconds` (default 60); motion is then ignored for half as long.
+  Detections still start recordings at any time.
+- Each upload carries `review_meta`, a JSON summary of what the system decided:
+  `trigger` (`motion` or `detection`), `predicted_positive` (a track of a
+  `--target_classes` class reached `--minimum_detections`: the sound decision,
+  whatever the effector's cooldown did), `predicted_class`, the confirmed
+  `tracks`, `longest_tracks` per class (also those that never reached
+  consensus) and `longest_target_track`, `effector_actions`, `frames`,
+  `truncated`, and the model, version, device and `minimum_detections`.
+
+A track only reaches consensus if the bird stays roughly in place: the tracker
+links a detection to a track when the boxes overlap (IoU > 0.3) and the centre
+moved at most 100 px. A bird flying through starts new short tracks, which is
+why the sound needs a bird that sits or walks; `longest_target_track` shows
+whether a missed bird was not seen at all or not long enough.
+
 ## Training the detection model
 
 The models recognise blue tits, crows, pigeons and sparrows. The training data is
