@@ -8,6 +8,8 @@
 #include "remote_events/remote_events.hpp"
 #include "remote_events/health_reporter.hpp"
 #include "remote_events/live_view.hpp"
+#include "logging/logger.hpp"
+#include <filesystem>
 #include <unistd.h>
 #include <CLI/CLI.hpp>
 #include <iostream>
@@ -165,6 +167,8 @@ int main(int argc, char** argv) {
     std::string deter_device_name = default_device_name();
     int deter_health_interval = 60;
     double deter_live_fps = 2.0;
+    bool deter_review = false;
+    int deter_review_max_seconds = 60;
 
     auto* deter_cmd = app.add_subcommand("deter", "Full deterrence pipeline");
     deter_cmd->add_option("device", deter_device, "Camera device index or path")->required();
@@ -192,6 +196,12 @@ int main(int argc, char** argv) {
     deter_cmd->add_option("--live_fps", deter_live_fps,
                           "Frames per second for the server's Live page while someone watches it (0: off)")
         ->default_val(2.0);
+    deter_cmd->add_flag("--review", deter_review,
+                        "Review mode: also record motion without a detection, and send a summary of "
+                        "each video's prediction, so the server can count true/false positives/negatives");
+    deter_cmd->add_option("--review_max_seconds", deter_review_max_seconds,
+                          "Longest motion-only recording in review mode; motion is then ignored for half as long")
+        ->default_val(60);
 
     CLI11_PARSE(app, argc, argv);
     if (!crop_text.empty()) {
@@ -279,6 +289,7 @@ int main(int argc, char** argv) {
             health_config.hello_details = {
                 {"command", "deter"}, {"model", deter_model}, {"camera", deter_device},
                 {"fps", deter_fps}, {"effector", deter_effector}, {"fp32", fp32_inference},
+                {"review", deter_review},
             };
             health = std::make_shared<HealthReporter>(health_config);
         }
@@ -334,7 +345,24 @@ int main(int argc, char** argv) {
                     std::set<EventType>({EventType::NEW_FRAME, EventType::DETECTION, EventType::EFFECTOR_ACTION}),
                     image_store, deter_outdir, deter_slack, deter_fps, kLookBackFrames
                 );
+                if (deter_review) {
+                    ReviewOptions review;
+                    review.max_motion_frames = deter_review_max_seconds * deter_fps;
+                    review.cooldown_frames = review.max_motion_frames / 2;
+                    review.target_classes = target_classes;
+                    review.context = {
+                        {"model", std::filesystem::path(deter_model).filename().string()},
+                        {"version", PGN_VERSION},
+                        {"device", deter_device_name},
+                        {"minimum_detections", std::to_string(deter_min_detections)},
+                    };
+                    recorder->enable_review(review);
+                    combined->set_report_motion(true);
+                    log_event("INFO", "review_mode", "recording motion without detections too");
+                }
                 manager.add_subscriber(recorder);
+            } else if (deter_review) {
+                log_event("WARNING", "review_mode_ignored", "--review needs recording; --no-record given");
             }
 
             if (!deter_bh_server.empty() && deter_live_fps > 0) {
