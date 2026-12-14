@@ -63,6 +63,12 @@ public:
     }
     
     std::map<std::string, std::string> track_status() const override { return status; }
+    std::vector<Detection> take_candidates() override {
+        std::vector<Detection> taken;
+        taken.swap(candidates);
+        return taken;
+    }
+    std::vector<Detection> candidates;
 
     // Test configuration
     std::map<std::string, std::string> status;
@@ -525,4 +531,37 @@ TEST_CASE("MotionActivatedDetector reports the secondary detector's tracks while
     while (auto event = queue->try_pop()) types.push_back((*event)->type);
     CHECK(types == std::vector<EventType>{EventType::MOTION, EventType::MOTION, EventType::TRACK_STATUS,
                                           EventType::TRACK_STATUS});
+}
+
+TEST_CASE("MotionActivatedDetector reports the secondary detector's candidates in review mode") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto motion = std::make_shared<MockMotionDetector>(image_store);
+    auto secondary = std::make_shared<MockSecondaryDetector>(image_store);
+    MotionActivatedDetector detector(motion, secondary, image_store, 2);
+    auto queue = std::make_shared<EventQueue>();
+    detector.set_event_queue(queue);
+    auto frame = [&](int i) { return std::make_shared<FrameEvent>(test_timestamp_offset(i), std::nullopt); };
+    auto candidate = [&](int i) {
+        return Detection(test_timestamp_offset(i), frame(i), std::vector<std::string>{"Pigeon"},
+                         std::vector<float>{0.4f}, std::vector<cv::Rect>{cv::Rect(1, 2, 3, 4)},
+                         std::vector<int>{12}, std::nullopt);
+    };
+    motion->should_detect_motion = true;
+    secondary->candidates = {candidate(0)};
+    detector.detect(frame(0));
+    CHECK(queue->size() == 0);  // not in review mode: candidates are not sent
+
+    detector.set_report_motion(true);
+    secondary->candidates = {candidate(1)};
+    detector.detect(frame(1));
+    std::shared_ptr<DetectionEvent> reported;
+    while (auto event = queue->try_pop()) {
+        if ((*event)->type == EventType::CANDIDATE_DETECTION) {
+            reported = std::static_pointer_cast<DetectionEvent>(*event);
+        }
+    }
+    REQUIRE(reported != nullptr);
+    REQUIRE(reported->get_detections().size() == 1);
+    CHECK(reported->get_detections()[0].get_bounding_boxes()->at(0) == cv::Rect(1, 2, 3, 4));
+    CHECK(secondary->candidates.empty());
 }

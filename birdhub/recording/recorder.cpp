@@ -145,6 +145,10 @@ void Recorder::poll_read_queue() {
             handle_track_status(event);
             break;
         }
+        case EventType::CANDIDATE_DETECTION: {
+            handle_candidates(std::static_pointer_cast<DetectionEvent>(event));
+            break;
+        }
         default:
             // Unknown event type, do nothing
             break;
@@ -443,6 +447,28 @@ void EventRecorder::_create_outputs_from_filebuffers() {
             cv::putText(frame, label, cv::Point(detection.box.x, std::max(0, detection.box.y - 5)),
                         cv::FONT_HERSHEY_SIMPLEX, 0.7, color, 2);
         }
+        // What the detector saw without (yet) reaching consensus: thin white
+        // boxes with class and confidence, skipped under a consensus box.
+        auto [cfirst, clast] = candidates.equal_range(frame_timestamp);
+        for (auto it = cfirst; it != clast; ++it) {
+            const DrawnBox& candidate = it->second;
+            bool covered = false;
+            for (auto d = first; d != last; ++d) {
+                const cv::Rect overlap = d->second.box & candidate.box;
+                if (overlap.area() > 0.5 * std::min(d->second.box.area(), candidate.box.area())) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (covered) {
+                continue;
+            }
+            const std::string text = candidate.label + " " +
+                std::to_string(static_cast<int>(std::lround(candidate.confidence * 100))) + "%";
+            cv::rectangle(frame, candidate.box, cv::Scalar(255, 255, 255), 1);
+            cv::putText(frame, text, cv::Point(candidate.box.x, std::max(10, candidate.box.y - 4)),
+                        cv::FONT_HERSHEY_SIMPLEX, 0.45, cv::Scalar(255, 255, 255), 1);
+        }
         // Show an effector activation for 2 seconds after it fired.
         for (const auto& [activation_time, type] : activations) {
             auto since = frame_timestamp - activation_time;
@@ -569,6 +595,28 @@ void EventRecorder::enable_review(ReviewOptions options) {
     review_options = std::move(options);
     listening_events.insert(EventType::MOTION);
     listening_events.insert(EventType::TRACK_STATUS);
+    listening_events.insert(EventType::CANDIDATE_DETECTION);
+}
+
+void EventRecorder::handle_candidates(std::shared_ptr<DetectionEvent> candidate_event) {
+    if (!review || !recording) {
+        return;
+    }
+    for (const auto& detection : candidate_event->get_detections()) {
+        const auto labels = detection.get_labels().value_or(std::vector<std::string>{});
+        const auto boxes = detection.get_bounding_boxes().value_or(std::vector<cv::Rect>{});
+        const auto confidences = detection.get_confidences().value_or(std::vector<float>{});
+        const Timestamp frame_time = detection.get_frame_event()
+            ? detection.get_frame_event()->get_timestamp()
+            : detection.get_timestamp();
+        for (size_t i = 0; i < boxes.size() && i < labels.size(); ++i) {
+            if (candidates.size() >= kMaxCandidates) {
+                return;
+            }
+            candidates.emplace(frame_time, DrawnBox{boxes[i], labels[i],
+                                                    i < confidences.size() ? confidences[i] : 0.0f});
+        }
+    }
 }
 
 void EventRecorder::handle_track_status(std::shared_ptr<Event> status_event) {
@@ -688,6 +736,7 @@ void EventRecorder::_finish_recording() {
     log_event("INFO", "recording_stopped", "event recording stopped");
     this->_create_outputs_from_filebuffers();
     this->_clear_buffers();
+    this->candidates.clear();
     this->recording = false;
 }
 
@@ -702,6 +751,7 @@ void EventRecorder::_start_recording(const std::string& started_by) {
     this->effector_actions = 0;
     this->tracks.clear();
     this->longest_tracks.clear();
+    this->candidates.clear();
     this->_create_filebuffers();
     // Write everything in the video buffer to the file
     for (const auto& frame_event : video_buffer) {

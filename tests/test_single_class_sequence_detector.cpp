@@ -760,3 +760,21 @@ TEST_CASE("SingleClassSequenceDetector reports track lengths below consensus") {
     REQUIRE(status.count("longest_track:Pigeon") == 1);
     CHECK(status.at("longest_track:Pigeon") == "3");
 }
+
+TEST_CASE("SingleClassSequenceDetector hands out every base detection as a candidate once") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto mock_detector = std::make_shared<MockDetector>(image_store);
+    SingleClassSequenceDetector sequence_detector(mock_detector, image_store, 5);
+    mock_detector->should_return_detection = true;
+    mock_detector->add_mock_detection("pigeon", 0.4f, cv::Rect(10, 10, 30, 20));
+    for (int i = 0; i < 2; ++i) {
+        // Two detections: far from consensus, so nothing is emitted...
+        CHECK(!sequence_detector.detect(std::make_shared<FrameEvent>(test_timestamp_offset(i), std::nullopt)));
+    }
+    // ...but both are candidates, with their frames.
+    auto candidates = sequence_detector.take_candidates();
+    REQUIRE(candidates.size() == 2);
+    CHECK(candidates[1].get_frame_event()->get_timestamp() == test_timestamp_offset(1));
+    CHECK(candidates[0].get_labels()->at(0) == "pigeon");
+    CHECK(sequence_detector.take_candidates().empty());
+}

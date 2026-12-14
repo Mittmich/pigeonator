@@ -111,7 +111,11 @@ enum class EventType {
     MOTION,
     // Lengths of the tracks the bird detector follows, consensus or not
     // ("longest_track:<class>" -> detections), for review summaries.
-    TRACK_STATUS
+    TRACK_STATUS,
+    // Every detection of the bird detector, also those of tracks that never
+    // reach consensus (a DetectionEvent of this type), so review recordings
+    // can show what the detector saw. Only sent in review mode.
+    CANDIDATE_DETECTION
 };
 
 // event class that holds metadata

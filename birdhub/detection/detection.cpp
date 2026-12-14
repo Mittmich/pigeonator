@@ -867,6 +867,13 @@ std::optional<DetectionEvent> SingleClassSequenceDetector::detect(
     std::shared_ptr<FrameEvent> frame_event
 ) {
     std::optional<DetectionEvent> base_result = base_detector->detect(frame_event);
+    if (base_result.has_value()) {
+        for (const auto& detection : base_result->get_detections()) {
+            if (candidates.size() < kMaxCandidates) {
+                candidates.push_back(detection);
+            }
+        }
+    }
     // Update even without detections, so tracks age and are pruned.
     tracker->update_tracks(
         base_result.has_value() ? base_result->get_detections() : std::vector<Detection>{},
@@ -895,6 +902,12 @@ std::map<std::string, std::string> SingleClassSequenceDetector::track_status() c
         status["longest_track:" + cls] = std::to_string(length);
     }
     return status;
+}
+
+std::vector<Detection> SingleClassSequenceDetector::take_candidates() {
+    std::vector<Detection> taken;
+    taken.swap(candidates);
+    return taken;
 }
 
 std::vector<Detection> SingleClassSequenceDetector::rewrite_track_detections_to_consensus(
@@ -1029,6 +1042,7 @@ std::optional<DetectionEvent> MotionActivatedDetector::detect(
         append_with_activation_meta(collected, secondary_result.value(), activation_meta);
     }
     if (report_motion && event_write_queue) {
+        report_candidates(frame_event->get_timestamp());
         auto status = secondary_detector->track_status();
         if (!status.empty()) {
             event_write_queue->push(std::make_shared<Event>(
@@ -1042,6 +1056,16 @@ std::optional<DetectionEvent> MotionActivatedDetector::detect(
         return std::nullopt;
     }
     return DetectionEvent(frame_event->get_timestamp(), collected);
+}
+
+void MotionActivatedDetector::report_candidates(Timestamp timestamp) {
+    std::vector<Detection> candidates = secondary_detector->take_candidates();
+    if (candidates.empty()) {
+        return;
+    }
+    auto event = std::make_shared<DetectionEvent>(timestamp, std::move(candidates));
+    event->type = EventType::CANDIDATE_DETECTION;
+    event_write_queue->push(event);
 }
 
 void MotionActivatedDetector::update_frame_history(std::shared_ptr<FrameEvent> frame_event) {
