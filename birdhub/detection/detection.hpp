@@ -40,6 +40,10 @@ public:
     // Detectors that follow tracks: "longest_track:<class>" -> detections in
     // the longest active track of that class. Empty for other detectors.
     virtual std::map<std::string, std::string> track_status() const { return {}; }
+    // Detectors that follow tracks: the per-frame detections seen since the
+    // last call, consensus or not (see EventType::CANDIDATE_DETECTION).
+    // Empty for other detectors.
+    virtual std::vector<Detection> take_candidates() { return {}; }
     // Frames waiting to be processed: grows when detection is slower than the camera.
     size_t backlog() const { return event_read_queue.size(); }
 
@@ -221,9 +225,14 @@ public:
     
     std::optional<DetectionEvent> detect(std::shared_ptr<FrameEvent> frame_event) override;
     std::map<std::string, std::string> track_status() const override;
+    std::vector<Detection> take_candidates() override;
 
 private:
     std::shared_ptr<Detector> base_detector;
+    // Base detections since the last take_candidates(); capped, so nothing
+    // grows when no one takes them.
+    std::vector<Detection> candidates;
+    static constexpr size_t kMaxCandidates = 1000;
     int minimum_number_detections;
     std::unique_ptr<ObjectTracker> tracker;
 
@@ -268,6 +277,8 @@ private:
     
     // Helper methods
     void update_frame_history(std::shared_ptr<FrameEvent> frame_event);
+    // Publish the secondary detector's candidates (review mode).
+    void report_candidates(Timestamp timestamp);
     std::vector<Detection> process_accumulated_frames(
         const std::map<std::string, std::string>& activation_meta);
     void reset_motion_state();

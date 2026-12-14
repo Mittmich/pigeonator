@@ -55,6 +55,7 @@ protected:
     virtual void handle_effector_action(std::shared_ptr<Event> effector_event) = 0;
     virtual void handle_motion(std::shared_ptr<Event> /*motion_event*/) {}
     virtual void handle_track_status(std::shared_ptr<Event> /*status_event*/) {}
+    virtual void handle_candidates(std::shared_ptr<DetectionEvent> /*candidate_event*/) {}
     void poll_read_queue();
     // video writer for recording
     cv::VideoWriter video_writer;
@@ -119,6 +120,17 @@ public:
 protected:
     void handle_motion(std::shared_ptr<Event> motion_event) override;
     void handle_track_status(std::shared_ptr<Event> status_event) override;
+    void handle_candidates(std::shared_ptr<DetectionEvent> candidate_event) override;
+    // A detection drawn into the video, consensus or candidate.
+    struct DrawnBox {
+        cv::Rect box;
+        std::string label;
+        float confidence = 0.0f;
+    };
+    // Candidates of the recording in progress, by frame timestamp. Drawn
+    // thinner than consensus detections, and not where one covers them.
+    std::multimap<Timestamp, DrawnBox> candidates;
+    static constexpr size_t kMaxCandidates = 20000;
     void _start_recording(const std::string& trigger);
     void _note_detections(const DetectionEvent& detection_event);
     struct TrackSummary {

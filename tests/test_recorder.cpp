@@ -1077,3 +1077,60 @@ TEST_CASE("EventRecorder without review mode ignores motion and sends no summary
     CHECK(recording->get_meta_data().count("review_meta") == 0);
     cleanup_directory(dir);
 }
+
+TEST_CASE("EventRecorder in review mode draws candidate detections, but not under consensus boxes") {
+    auto store = std::make_shared<ImageStore>(50);
+    std::string dir = create_temp_directory();
+    EventRecorder recorder({EventType::NEW_FRAME, EventType::DETECTION}, store, dir, 3, 10, 1);
+    recorder.enable_review(review_options_for_test());
+    CHECK(recorder.listening_to().count(EventType::CANDIDATE_DETECTION) == 1);
+    auto queue = std::make_shared<EventQueue>();
+    recorder.set_event_queue(queue);
+    recorder.start();
+    // Black frames, so drawn boxes stand out.
+    std::vector<std::shared_ptr<FrameEvent>> frames;
+    for (int i = 0; i < 7; ++i) {
+        cv::Mat black = cv::Mat::zeros(120, 160, CV_8UC3);
+        store->put(test_timestamp_offset(i), black);
+        frames.push_back(std::make_shared<FrameEvent>(test_timestamp_offset(i), std::nullopt));
+    }
+    const cv::Rect seen(20, 40, 60, 40);
+    auto detection_on = [&](int i) {
+        return Detection(test_timestamp_offset(i), frames[i], std::vector<std::string>{"Pigeon"},
+                         std::vector<float>{0.42f}, std::vector<cv::Rect>{seen}, std::vector<int>{seen.area()},
+                         std::nullopt, std::vector<std::string>{"track-a"});
+    };
+    recorder.notify(frames[0]);
+    recorder.notify(motion_at(0));
+    recorder.notify(frames[1]);
+    recorder.notify(frames[2]);
+    // Candidates on frames 1 and 2; frame 2's also reached consensus.
+    auto candidates = std::make_shared<DetectionEvent>(test_timestamp_offset(2),
+                                                       std::vector<Detection>{detection_on(1), detection_on(2)});
+    candidates->type = EventType::CANDIDATE_DETECTION;
+    recorder.notify(candidates);
+    recorder.notify(std::make_shared<DetectionEvent>(test_timestamp_offset(2), std::vector<Detection>{detection_on(2)}));
+    for (int i = 3; i < 7; ++i) recorder.notify(frames[i]);
+    auto recording = next_recording(queue);
+    recorder.stop();
+    REQUIRE(recording != nullptr);
+
+    cv::VideoCapture video(recording->get_recording_file());
+    REQUIRE(video.isOpened());
+    std::vector<cv::Mat> written;
+    cv::Mat frame;
+    while (video.read(frame)) written.push_back(frame.clone());
+    REQUIRE(written.size() >= 3);
+    // The top edge of the box: white on frame 1 (candidate), coloured on
+    // frame 2 (consensus, no white candidate on top), nothing on frame 0.
+    auto edge = [&](const cv::Mat& image) { return cv::mean(image(cv::Rect(seen.x + 5, seen.y, seen.width - 10, 1))); };
+    auto spread = [](const cv::Scalar& c) {
+        return std::max({c[0], c[1], c[2]}) - std::min({c[0], c[1], c[2]});
+    };
+    CHECK(edge(written[0])[1] < 30);
+    const cv::Scalar candidate_edge = edge(written[1]);
+    CHECK(candidate_edge[0] > 100);
+    CHECK(spread(candidate_edge) < 40);       // white-ish
+    CHECK(spread(edge(written[2])) > 40);     // track colour, not white
+    cleanup_directory(dir);
+}
