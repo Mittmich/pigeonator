@@ -624,7 +624,7 @@ std::string Track::get_most_likely_class() const {
 }
 
 bool Track::has_reached_consensus(int minimum_detections) const {
-    return total_detections_in_track >= minimum_detections;
+    return confirmed_detections >= minimum_detections;
 }
 
 float Track::get_mean_confidence_for_consensus_class() const {
@@ -640,11 +640,13 @@ float Track::get_mean_confidence_for_consensus_class() const {
 ObjectTracker::ObjectTracker(
     float iou_threshold,
     int max_frames_without_detection,
-    float max_path_length_threshold
-) : iou_threshold(iou_threshold),
+    float max_path_length_threshold,
+    float confirm_confidence
+) : next_track_id(0),
+    iou_threshold(iou_threshold),
     max_frames_without_detection(max_frames_without_detection),
     max_path_length_threshold(max_path_length_threshold),
-    next_track_id(0) {}
+    confirm_confidence(confirm_confidence) {}
 
 void ObjectTracker::update_tracks(const std::vector<Detection>& detections, Timestamp current_time) {
     // Increment frame count for all tracks
@@ -740,6 +742,9 @@ void ObjectTracker::associate_detections_to_tracks(
         }
         track.frames_since_last_detection = 0;
         track.total_detections_in_track++;
+        if (det.get_confidences()->front() >= confirm_confidence) {
+            track.confirmed_detections++;
+        }
         track.last_detection_time = current_time;
         auto& stats = track.class_votes[det.get_labels()->front()];
         stats.total_confidence += det.get_confidences()->front();
@@ -764,6 +769,7 @@ void ObjectTracker::create_new_tracks(
     for (const auto& detection : unassociated_detections) {
         Track new_track(next_track_id++, detection.get_bounding_boxes()->front(), current_time);
         new_track.total_detections_in_track = 1;
+        new_track.confirmed_detections = detection.get_confidences()->front() >= confirm_confidence ? 1 : 0;
         auto& stats = new_track.class_votes[detection.get_labels()->front()];
         stats.total_confidence = detection.get_confidences()->front();
         stats.detection_count = 1;
@@ -849,7 +855,8 @@ SingleClassSequenceDetector::SingleClassSequenceDetector(
     int minimum_number_detections,
     float iou_threshold,
     int max_frames_without_detection,
-    float max_path_length_threshold
+    float max_path_length_threshold,
+    float confirm_confidence
 ) : Detector({EventType::NEW_FRAME}, image_store),
     base_detector(base_detector),
     minimum_number_detections(minimum_number_detections) {
@@ -857,7 +864,8 @@ SingleClassSequenceDetector::SingleClassSequenceDetector(
     tracker = std::make_unique<ObjectTracker>(
         iou_threshold, 
         max_frames_without_detection, 
-        max_path_length_threshold
+        max_path_length_threshold,
+        confirm_confidence
     );
 }
 

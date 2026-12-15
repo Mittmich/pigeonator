@@ -167,6 +167,9 @@ struct Track {
     std::map<std::string, ClassStatistics> class_votes;
     int frames_since_last_detection;
     int total_detections_in_track;
+    // Detections at or above the tracker's confirm_confidence: only these
+    // count towards consensus. Weaker ones keep the track alive.
+    int confirmed_detections = 0;
     std::vector<cv::Point2f> trajectory;
     Timestamp last_detection_time;
     // Single-box detections of this track not yet emitted as consensus
@@ -184,7 +187,8 @@ public:
     ObjectTracker(
         float iou_threshold = 0.3f, 
         int max_frames_without_detection = 5, 
-        float max_path_length_threshold = 100.0f
+        float max_path_length_threshold = 100.0f,
+        float confirm_confidence = 0.0f
     );
     
     void update_tracks(const std::vector<Detection>& detections, Timestamp current_time);
@@ -202,6 +206,7 @@ private:
     float iou_threshold;
     int max_frames_without_detection;
     float max_path_length_threshold;
+    float confirm_confidence;
     
     float calculate_iou(const cv::Rect& box1, const cv::Rect& box2) const;
     float calculate_distance(const cv::Point2f& p1, const cv::Point2f& p2) const;
@@ -219,7 +224,10 @@ public:
         int minimum_number_detections = 5,
         float iou_threshold = 0.3f,
         int max_frames_without_detection = 5,
-        float max_path_length_threshold = 100.0f
+        float max_path_length_threshold = 100.0f,
+        // Detections below this keep a track alive but do not count
+        // towards minimum_number_detections (0: all count).
+        float confirm_confidence = 0.0f
     );
     ~SingleClassSequenceDetector();
     

@@ -1,4 +1,5 @@
 #include "test_utils.hpp"
+#include <set>
 #include "detection.hpp"
 #include "timestamp_utils.hpp"
 #include <doctest/doctest.h>
@@ -777,4 +778,53 @@ TEST_CASE("SingleClassSequenceDetector hands out every base detection as a candi
     CHECK(candidates[1].get_frame_event()->get_timestamp() == test_timestamp_offset(1));
     CHECK(candidates[0].get_labels()->at(0) == "pigeon");
     CHECK(sequence_detector.take_candidates().empty());
+}
+
+TEST_CASE("SingleClassSequenceDetector: weak detections keep a track going but do not confirm it") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto mock_detector = std::make_shared<MockDetector>(image_store);
+    // 3 confident detections confirm; tracks survive 4 frames without one.
+    SingleClassSequenceDetector sequence_detector(mock_detector, image_store, 3, 0.3f, 4, 100.0f, 0.6f);
+    mock_detector->should_return_detection = true;
+    const cv::Rect box(100, 100, 40, 30);
+    int frame = 0;
+    auto step = [&](std::optional<float> confidence) {
+        mock_detector->clear_mock_detections();
+        mock_detector->should_return_detection = confidence.has_value();
+        if (confidence) mock_detector->add_mock_detection("Crow", *confidence, box);
+        return sequence_detector.detect(std::make_shared<FrameEvent>(test_timestamp_offset(frame++), std::nullopt));
+    };
+    // Many weak detections: no consensus.
+    for (int i = 0; i < 6; ++i) CHECK(!step(0.4f));
+    CHECK(!step(0.7f));
+    CHECK(!step(0.7f));
+    // A gap of 3 frames (within 4), then the third confident one: consensus,
+    // on the same track as the weak detections before.
+    for (int i = 0; i < 3; ++i) CHECK(!step(std::nullopt));
+    auto result = step(0.7f);
+    REQUIRE(result.has_value());
+    std::set<std::string> uuids;
+    for (const auto& detection : result->get_detections()) uuids.insert(detection.get_track_uuids()->front());
+    CHECK(uuids.size() == 1);
+    CHECK(result->get_detections().size() == 9);  // 6 weak + 3 confident
+}
+
+TEST_CASE("SingleClassSequenceDetector: a gap longer than allowed starts a new track") {
+    auto image_store = std::make_shared<ImageStore>(20);
+    auto mock_detector = std::make_shared<MockDetector>(image_store);
+    SingleClassSequenceDetector sequence_detector(mock_detector, image_store, 3, 0.3f, 2, 100.0f, 0.6f);
+    const cv::Rect box(100, 100, 40, 30);
+    int frame = 0;
+    auto step = [&](bool seen) {
+        mock_detector->clear_mock_detections();
+        mock_detector->should_return_detection = seen;
+        if (seen) mock_detector->add_mock_detection("Crow", 0.8f, box);
+        return sequence_detector.detect(std::make_shared<FrameEvent>(test_timestamp_offset(frame++), std::nullopt));
+    };
+    CHECK(!step(true));
+    CHECK(!step(true));
+    for (int i = 0; i < 3; ++i) CHECK(!step(false));  // longer than 2 frames
+    CHECK(!step(true));   // new track: 1 detection
+    CHECK(!step(true));   // 2
+    CHECK(step(true).has_value());  // 3: consensus
 }
