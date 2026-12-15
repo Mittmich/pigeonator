@@ -168,32 +168,43 @@ void EventDispatcher::send_detection(std::shared_ptr<DetectionEvent> event) {
     auto detections = event->get_detections();
     if (detections.empty()) return;
 
-    // Use the last detection for the summary (mirrors Python behaviour)
-    const auto& last = detections.back();
-    auto meta = last.get_meta_data(); // returns std::optional<map>
-
-    std::string detected_class = "unknown";
-    // the frame time, as in Python (the detection object is created later)
-    std::string detection_ts   = timestamp_to_iso8601(
-        last.get_frame_event() ? last.get_frame_event()->get_timestamp() : last.get_timestamp());
-    float       mean_confidence = 0.0f;
-
-    if (meta.has_value()) {
-        auto& m = meta.value();
-        if (m.count("most_likely_object"))  detected_class  = m.at("most_likely_object");
-        if (m.count("mean_confidence"))     mean_confidence = std::stof(m.at("mean_confidence"));
+    // One row per track in the event: its latest detection (as the Python
+    // version sent the event's last one), with the track's id, so the server
+    // can count tracks (bird visits) rather than detections. Detections
+    // without a track id share one row.
+    std::vector<std::string> order;
+    std::map<std::string, const Detection*> latest;
+    for (const auto& detection : detections) {
+        const auto uuids = detection.get_track_uuids();
+        const std::string uuid = uuids && !uuids->empty() ? uuids->front() : std::string();
+        if (!latest.count(uuid)) order.push_back(uuid);
+        latest[uuid] = &detection;
     }
 
-    json body = {
-        {"detections", json::array({
-            {
-                {"detected_class",       detected_class},
-                {"detection_timestamp",  detection_ts},
-                {"confidence",          mean_confidence},
-            }
-        })}
-    };
+    json rows = json::array();
+    for (const auto& uuid : order) {
+        const Detection& detection = *latest.at(uuid);
+        auto meta = detection.get_meta_data();
+        std::string detected_class = "unknown";
+        // the frame time, as in Python (the detection object is created later)
+        std::string detection_ts = timestamp_to_iso8601(
+            detection.get_frame_event() ? detection.get_frame_event()->get_timestamp() : detection.get_timestamp());
+        float mean_confidence = 0.0f;
+        if (meta.has_value()) {
+            auto& m = meta.value();
+            if (m.count("most_likely_object")) detected_class = m.at("most_likely_object");
+            if (m.count("mean_confidence")) mean_confidence = std::stof(m.at("mean_confidence"));
+        }
+        json row = {
+            {"detected_class", detected_class},
+            {"detection_timestamp", detection_ts},
+            {"confidence", mean_confidence},
+        };
+        if (!uuid.empty()) row["track_uuid"] = uuid;
+        rows.push_back(row);
+    }
 
+    json body = {{"detections", rows}};
     post_json({server_address, user, password, verify_ssl}, "/detections/", body.dump(), "EventDispatcher");
 }
 
