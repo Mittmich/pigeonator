@@ -158,6 +158,8 @@ int main(int argc, char** argv) {
     std::string deter_target_classes = "Pigeon,Crow";
     int deter_fps = 10, deter_slack = 100, deter_min_detections = 5;
     int deter_motion_th_area = 2000;
+    float deter_confidence = 0.6f, deter_track_confidence = 0.35f;
+    int deter_track_gap_frames = 20;
     int deter_sound_volume = 90;
     std::string deter_alsa_card = "2";
     std::string deter_model, deter_effector, deter_sound_path;
@@ -182,7 +184,15 @@ int main(int argc, char** argv) {
     deter_cmd->add_option("--sound_volume", deter_sound_volume, "Speaker volume in percent (ALSA Master)")->default_val(90);
     deter_cmd->add_option("--alsa_card", deter_alsa_card, "ALSA card the sound plays on (number or name)")->default_val("2");
     deter_cmd->add_flag("--no-record{false}", deter_record, "Disable recording");
-    deter_cmd->add_option("--minimum_detections", deter_min_detections, "Min detections for consensus")->default_val(5);
+    deter_cmd->add_option("--minimum_detections", deter_min_detections,
+                          "Detections at --confidence a track needs for consensus")->default_val(5);
+    deter_cmd->add_option("--confidence", deter_confidence,
+                          "Confidence a detection needs to count towards consensus")->default_val(0.6f);
+    deter_cmd->add_option("--track_confidence", deter_track_confidence,
+                          "Confidence a detection needs to keep a track going (bridges flickering detections)")
+        ->default_val(0.35f);
+    deter_cmd->add_option("--track_gap_frames", deter_track_gap_frames,
+                          "Frames a track survives without a detection")->default_val(20);
     deter_cmd->add_option("--motion_th_area", deter_motion_th_area, "Motion threshold area in pixels")->default_val(2000);
     deter_cmd->add_option("--bh_server",   deter_bh_server,   "Remote birdhub server URL (e.g. http://host:8000)");
     deter_cmd->add_option("--bh_user",     deter_bh_user,     "HTTP Basic Auth username");
@@ -304,14 +314,15 @@ int main(int argc, char** argv) {
                 image_store, 20, 21, 5, deter_motion_th_area, 1, std::chrono::seconds(2)
             );
             auto bird_detector = std::make_shared<BirdDetectorYolov5>(
-                image_store, deter_model, cv::Size(), 0.6f, 0.45f,
+                image_store, deter_model, cv::Size(), std::min(deter_track_confidence, deter_confidence), 0.45f,
                 std::chrono::seconds(2), deter_motion_th_area, !fp32_inference
             );
             // Same chain as the Python MotionActivatedSingleClassDetector: YOLO
             // only runs while there is motion (plus slack frames), and a class is
             // reported only after a track reaches minimum_detections.
             auto sequence_detector = std::make_shared<SingleClassSequenceDetector>(
-                bird_detector, image_store, deter_min_detections
+                bird_detector, image_store, deter_min_detections, 0.3f, deter_track_gap_frames, 100.0f,
+                deter_confidence
             );
             auto combined = std::make_shared<MotionActivatedDetector>(
                 motion_detector, sequence_detector, image_store, deter_slack

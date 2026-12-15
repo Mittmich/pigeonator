@@ -60,6 +60,7 @@ endif()
 target_compile_definitions(pgn PRIVATE PGN_VERSION="${PGN_VERSION}")
 add_executable(example birdhub/example.cpp)
 add_executable(run_onnx_on_video birdhub/run_onnx_on_video.cpp)
+add_executable(track_video birdhub/track_video.cpp)
 #target_include_directories(pgn PUBLIC ${LIBCAMERA_INCLUDE_DIRS})
 target_include_directories(pgn PRIVATE 
         "${PROJECT_BINARY_DIR}"
@@ -84,6 +85,12 @@ target_include_directories(run_onnx_on_video PRIVATE
 target_link_libraries(pgn PRIVATE ${LIBCAMERA_LIBRARIES} opencv::opencv CLI11::CLI11 Video Events Orchestration Detection Recorder MemoryManagement Effectors RemoteEvents Logger)
 target_link_libraries(example PRIVATE ${LIBCAMERA_LIBRARIES} opencv::opencv Video Events Orchestration Detection Recorder MemoryManagement)
 target_link_libraries(run_onnx_on_video PRIVATE ${LIBCAMERA_LIBRARIES} opencv::opencv Video Events Orchestration Detection Recorder MemoryManagement)
+target_link_libraries(track_video PRIVATE opencv::opencv CLI11::CLI11 Detection Events MemoryManagement Logger)
+target_include_directories(track_video PRIVATE
+        "${PROJECT_SOURCE_DIR}/birdhub/events"
+        "${PROJECT_SOURCE_DIR}/birdhub/detection"
+        "${PROJECT_SOURCE_DIR}/birdhub/memory_management"
+        "${PROJECT_SOURCE_DIR}/birdhub/logging")
 # tests
 
 enable_testing()
