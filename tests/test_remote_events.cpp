@@ -133,6 +133,57 @@ TEST_CASE("EventDispatcher: posts effector actions in the server's format") {
     CHECK(detection_ts < action_ts);
 }
 
+TEST_CASE("EventDispatcher: posts one detection per track, with the track id") {
+    httplib::Server server;
+    std::mutex mutex;
+    std::condition_variable received_cv;
+    std::string received_body;
+    server.Post("/detections/", [&](const httplib::Request& req, httplib::Response& res) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            received_body = req.body;
+        }
+        received_cv.notify_all();
+        res.set_content("{}", "application/json");
+    });
+    const int port = server.bind_to_any_port("127.0.0.1");
+    std::thread server_thread([&] { server.listen_after_bind(); });
+
+    EventDispatcher dispatcher("http://127.0.0.1:" + std::to_string(port));
+    dispatcher.start();
+    auto detection = [](int ms, const std::string& label, float confidence, const std::string& uuid) {
+        const Timestamp ts = test_timestamp_offset(ms);
+        std::map<std::string, std::string> meta{{"most_likely_object", label},
+                                                {"mean_confidence", std::to_string(confidence)}};
+        return Detection(ts, std::make_shared<FrameEvent>(ts, std::nullopt), std::vector<std::string>{label},
+                         std::vector<float>{confidence}, std::nullopt, std::nullopt, meta,
+                         std::vector<std::string>{uuid});
+    };
+    // Three detections of a crow track, one of a pigeon track.
+    dispatcher.notify(std::make_shared<DetectionEvent>(test_timestamp_offset(3), std::vector<Detection>{
+        detection(0, "Crow", 0.7f, "track-a"), detection(1, "Pigeon", 0.6f, "track-b"),
+        detection(2, "Crow", 0.75f, "track-a"), detection(3, "Crow", 0.8f, "track-a")}));
+
+    std::string body;
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        received_cv.wait_for(lock, std::chrono::seconds(5), [&] { return !received_body.empty(); });
+        body = received_body;
+    }
+    dispatcher.stop();
+    server.stop();
+    server_thread.join();
+
+    REQUIRE(!body.empty());
+    auto rows = nlohmann::json::parse(body)["detections"];
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0]["track_uuid"] == "track-a");
+    CHECK(rows[0]["detected_class"] == "Crow");
+    CHECK(rows[0]["confidence"].get<double>() == doctest::Approx(0.8));  // the track's latest
+    CHECK(rows[1]["track_uuid"] == "track-b");
+    CHECK(rows[1]["detected_class"] == "Pigeon");
+}
+
 TEST_CASE("EventDispatcher: uploads a recording's review summary with it") {
     httplib::Server server;
     std::mutex mutex;
