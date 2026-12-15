@@ -91,7 +91,14 @@ std::vector<std::string> SoundEffector::player_command() const {
 #else
     // ffplay decodes mp3/wav/ogg; downmixing to mono sends the same signal
     // to every speaker (Python: pygame.mixer.init(channels=1)).
-    return {"ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet",
+    // Played straight to the ALSA card: started from cron, pgn has no
+    // session to reach PipeWire through, and SDL then opens no device at all
+    // ("audio open failed"), silently. plughw converts the sample rate.
+    const bool numeric = !config.alsa_card.empty() &&
+        config.alsa_card.find_first_not_of("0123456789") == std::string::npos;
+    const std::string device = numeric ? "plughw:" + config.alsa_card : "plughw:CARD=" + config.alsa_card;
+    return {"env", "SDL_AUDIODRIVER=alsa", "AUDIODEV=" + device,
+            "ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet",
             "-af", "aformat=channel_layouts=mono", config.sound_file};
 #endif
 }

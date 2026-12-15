@@ -180,7 +180,7 @@ int main(int argc, char** argv) {
     deter_cmd->add_option("--effector", deter_effector, "Effector type: mock or sound")->default_val("mock");
     deter_cmd->add_option("--sound_path", deter_sound_path, "Sound file for SoundEffector")->default_val("sounds/crow_1.mp3");
     deter_cmd->add_option("--sound_volume", deter_sound_volume, "Speaker volume in percent (ALSA Master)")->default_val(90);
-    deter_cmd->add_option("--alsa_card", deter_alsa_card, "ALSA card whose mixer is set")->default_val("2");
+    deter_cmd->add_option("--alsa_card", deter_alsa_card, "ALSA card the sound plays on (number or name)")->default_val("2");
     deter_cmd->add_flag("--no-record{false}", deter_record, "Disable recording");
     deter_cmd->add_option("--minimum_detections", deter_min_detections, "Min detections for consensus")->default_val(5);
     deter_cmd->add_option("--motion_th_area", deter_motion_th_area, "Motion threshold area in pixels")->default_val(2000);

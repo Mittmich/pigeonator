@@ -1,4 +1,5 @@
 #include "doctest/doctest.h"
+#include <algorithm>
 #include "events.hpp"
 #include "mock_effector.hpp"
 #include "sound_effector.hpp"
@@ -116,6 +117,22 @@ TEST_CASE("SoundEffector: plays the file without a shell") {
     REQUIRE(!command.empty());
     CHECK(command.back() == file);
 #ifndef __APPLE__
-    CHECK(command.front() == "ffplay");
+    CHECK(std::find(command.begin(), command.end(), "ffplay") != command.end());
 #endif
 }
+
+#ifndef __APPLE__
+TEST_CASE("SoundEffector: plays on the configured ALSA card, not through a sound server") {
+    SoundEffectorConfig by_name;
+    by_name.sound_file = "s.mp3";
+    by_name.alsa_card = "sndrpihifiberry";
+    auto command = SoundEffector({"Pigeon"}, by_name).player_command();
+    CHECK(std::find(command.begin(), command.end(), "SDL_AUDIODRIVER=alsa") != command.end());
+    CHECK(std::find(command.begin(), command.end(), "AUDIODEV=plughw:CARD=sndrpihifiberry") != command.end());
+
+    SoundEffectorConfig by_number = by_name;
+    by_number.alsa_card = "2";
+    command = SoundEffector({"Pigeon"}, by_number).player_command();
+    CHECK(std::find(command.begin(), command.end(), "AUDIODEV=plughw:2") != command.end());
+}
+#endif
